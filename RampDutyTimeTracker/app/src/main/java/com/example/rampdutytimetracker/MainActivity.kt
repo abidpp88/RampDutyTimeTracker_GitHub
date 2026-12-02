@@ -14,6 +14,8 @@ import android.graphics.pdf.PdfDocument
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -393,6 +395,33 @@ fun RampDutyApp() {
     val draftPrefs = remember { context.getSharedPreferences("ramp_active_drafts_v2", 0) }
     var draftId by remember { mutableStateOf("") }
     var draftRefresh by remember { mutableIntStateOf(0) }
+    var pendingBackup by remember { mutableStateOf<JSONObject?>(null) }
+    val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            val ok = runCatching {
+                val history = context.getSharedPreferences("ramp_history", 0).getString("flights", "[]") ?: "[]"
+                val drafts = JSONObject().apply { draftPrefs.all.forEach { (k,v) -> if (v is String) put(k, JSONObject(v)) } }
+                val backup = JSONObject().put("format", "ramp-backup-v1").put("history", JSONArray(history)).put("drafts", drafts)
+                context.contentResolver.openOutputStream(uri)?.use { it.write(backup.toString().toByteArray(Charsets.UTF_8)) } ?: error("Cannot open file")
+            }.isSuccess
+            Toast.makeText(context, if (ok) "Backup saved" else "Backup failed", Toast.LENGTH_LONG).show()
+        }
+    }
+    val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            pendingBackup = runCatching {
+                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Cannot read file")
+                val b = JSONObject(raw)
+                require(b.getString("format") == "ramp-backup-v1")
+                val h = b.getJSONArray("history")
+                for (i in 0 until h.length()) { val f = h.getJSONObject(i); require(f.has("flightNo") && f.has("timings")) }
+                val d = b.getJSONObject("drafts")
+                d.keys().forEach { k -> val x = d.getJSONObject(k); require(x.getString("id") == k && x.has("type")) }
+                b
+            }.getOrNull()
+            if (pendingBackup == null) Toast.makeText(context, "Invalid backup file", Toast.LENGTH_LONG).show()
+        }
+    }
     fun draftJson(): JSONObject {
         val obj = JSONObject()
         obj.put("id", draftId).put("type", selectedTaskType).put("flight", flightNo)
@@ -532,6 +561,7 @@ fun RampDutyApp() {
     fun record(index: Int) {
         if (stamps[index].time == null) {
             stamps[index] = stamps[index].copy(time = currentTime())
+            persistDraft()
         }
     }
  
@@ -1565,6 +1595,12 @@ fun RampDutyApp() {
         val by = flights.mapNotNull { f -> secondsBetween(getTime(f.timings, "Chocks On"), getTime(f.timings, "BY Last Bag", "BY Last Baggage")) }
         val bt = flights.mapNotNull { f -> secondsBetween(getTime(f.timings, "Chocks On"), getTime(f.timings, "BT Last Bag", "BT Last Baggage")) }
         return listOf(
+            "Total departures" to departures.size.toString(),
+            "Early departures" to variances.count { it < 0 }.toString(),
+            "On STD exactly" to variances.count { it == 0L }.toString(),
+            "OTP (on/before STD)" to (if (variances.isEmpty()) "N/A" else String.format(Locale.US, "%.1f%%", 100.0 * variances.count { it <= 0 } / variances.size)),
+            "Average delay (late only)" to (variances.filter { it > 0 }.let { if (it.isEmpty()) "N/A" else String.format(Locale.US, "%.1f min", it.average()) }),
+            "ETD on/before / measured" to departures.mapNotNull { departureVariance(it, true) }.let { "${it.count { v -> v <= 0 }} / ${it.size}" },
             "Off-block on/before STD" to variances.count { it <= 0 }.toString(),
             "Off-block after STD" to variances.count { it > 0 }.toString(),
             "Departure timing unavailable" to (departures.size - variances.size).toString(),
@@ -1878,6 +1914,20 @@ fun RampDutyApp() {
         )
     }
  
+    pendingBackup?.let { backup ->
+        AlertDialog(onDismissRequest = { pendingBackup = null }, title = { Text("Restore backup?") },
+            text = { Text("This replaces all current history and active flights. Export a backup first if needed.") },
+            confirmButton = { TextButton(onClick = {
+                draftId = ""
+                val d = backup.getJSONObject("drafts")
+                val editor = draftPrefs.edit().clear()
+                d.keys().forEach { k -> editor.putString(k, d.getJSONObject(k).toString()) }
+                val ok = context.getSharedPreferences("ramp_history", 0).edit().putString("flights", backup.getJSONArray("history").toString()).commit()
+                val draftsOk = editor.commit()
+                resetForm(); selectedTaskType = ""; selectedFlight = null; draftRefresh++; historyRefreshKey++; pendingBackup = null
+                Toast.makeText(context, if (ok && draftsOk) "Backup restored" else "Restore incomplete; retry backup", Toast.LENGTH_LONG).show()
+            }) { Text("REPLACE & RESTORE") } }, dismissButton = { TextButton(onClick = { pendingBackup = null }) { Text("CANCEL") } })
+    }
     MaterialTheme {
         Scaffold(
             containerColor = Color.White,
@@ -1961,11 +2011,29 @@ fun RampDutyApp() {
  
                             item {
                                 val drafts = remember(draftRefresh, page) { draftPrefs.all.values.mapNotNull { runCatching { JSONObject(it as String) }.getOrNull() } }
-                                Text("Active Flights (${drafts.size})", fontWeight = FontWeight.Bold)
+                                Text("Live Flight Dashboard (${drafts.size})", fontWeight = FontWeight.Bold)
                                 drafts.forEach { obj ->
-                                    OutlinedButton(onClick = { resumeDraft(obj) }, modifier = Modifier.fillMaxWidth()) {
-                                        Text("${obj.optString("flight").ifBlank { "New flight" }} • ${obj.optString("type")} • ${obj.optString("stand")} • STD ${obj.optString("std")}")
+                                    key(obj.optString("id")) {
+                                        val type = obj.optString("type")
+                                        val date = if (type.endsWith("TURNAROUND")) obj.optString("departureDate") else obj.optString("date")
+                                        val times = obj.optJSONArray("stamps") ?: JSONArray()
+                                        val completed = (0 until times.length()).any { i -> times.optJSONObject(i)?.let { it.optString("name") == "Off Block" && Regex("[0-9]{2}:[0-9]{2}").matches(it.optString("time")) } == true }
+                                        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                            Column(Modifier.padding(12.dp)) {
+                                                Text("${obj.optString("flight").ifBlank { "New flight" }} ${obj.optString("departure")} • Stand ${obj.optString("stand")}", fontWeight = FontWeight.Bold)
+                                                Text("$type • ${if (completed) "Off block recorded" else if (times.length() == 0) "Setup" else "In progress"}")
+                                                if (!type.endsWith("ARRIVAL")) {
+                                                    DepartureCountdownCard(obj.optString("std"), date, completed)
+                                                    if (obj.optString("etd").isNotBlank()) DepartureCountdownCard(obj.optString("etd"), obj.optString("etdDate").ifBlank { date }, completed, "ETD")
+                                                }
+                                                OutlinedButton(onClick = { resumeDraft(obj) }, modifier = Modifier.fillMaxWidth()) { Text("OPEN FLIGHT") }
+                                            }
+                                        }
                                     }
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = { exportBackup.launch("RampTracker-backup.json") }, modifier = Modifier.weight(1f)) { Text("Backup") }
+                                    OutlinedButton(onClick = { importBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, modifier = Modifier.weight(1f)) { Text("Restore") }
                                 }
                             }
                             item {
@@ -2196,6 +2264,14 @@ fun RampDutyApp() {
                                     )
                                 }
  
+                                item {
+                                    if (!selectedTaskType.endsWith("ARRIVAL")) {
+                                        DelayRemarksPanel { reason, minutes, detail ->
+                                            val line = "Delay: $reason | ${minutes.ifBlank { "Not recorded" }} min | $detail"
+                                            notes = listOf(notes, line).filter { it.isNotBlank() }.joinToString("\n")
+                                        }
+                                    }
+                                }
                                 item {
                                     OutlinedTextField(
                                         value = notes,
@@ -2795,6 +2871,14 @@ fun RampDutyApp() {
                                     }
                                 }
  
+                                item {
+                                    if (!selectedTaskType.endsWith("ARRIVAL")) {
+                                        DelayRemarksPanel { reason, minutes, detail ->
+                                            val line = "Delay: $reason | ${minutes.ifBlank { "Not recorded" }} min | $detail"
+                                            notes = listOf(notes, line).filter { it.isNotBlank() }.joinToString("\n")
+                                        }
+                                    }
+                                }
                                 item {
                                     OutlinedTextField(
                                         value = notes,
@@ -4074,3 +4158,26 @@ private fun DepartureCountdownCard(std: String, date: String, completed: Boolean
         }
     }
 }
+
+@Composable
+private fun DelayRemarksPanel(onAdd: (String, String, String) -> Unit) {
+    var reason by remember { mutableStateOf("") }
+    var minutes by remember { mutableStateOf("") }
+    var detail by remember { mutableStateOf("") }
+    var expanded by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Delay Remarks", fontWeight = FontWeight.Bold)
+        Box {
+            OutlinedButton(onClick = { expanded = true }) { Text(reason.ifBlank { "Select delay reason" }) }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                listOf("Late Baggage", "Late Cargo", "Late LIR/NOTOC", "Equipment Breakdown", "Manpower Shortage", "Aircraft Technical Issue", "Other").forEach { r ->
+                    DropdownMenuItem(text = { Text(r) }, onClick = { reason = r; expanded = false })
+                }
+            }
+        }
+        OutlinedTextField(value = minutes, onValueChange = { minutes = it.filter(Char::isDigit).take(4) }, label = { Text("Delay minutes (optional)") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = detail, onValueChange = { detail = it }, label = { Text("Additional remarks") }, modifier = Modifier.fillMaxWidth())
+        OutlinedButton(enabled = reason.isNotBlank(), onClick = { onAdd(reason, minutes, detail); reason = ""; minutes = ""; detail = "" }) { Text("ADD TO NOTES") }
+    }
+}
+
