@@ -1042,6 +1042,28 @@ fun RampDutyApp() {
         ).show()
     }
  
+    // Clock-only records do not carry actual event dates. Use nearest-day difference.
+    fun departureVariance(f: SavedFlight): Long? {
+        if (!f.taskType.endsWith("DEPARTURE") && !f.taskType.endsWith("TURNAROUND")) return null
+        // Chocks Off is not necessarily actual off-block; do not use it for OTP.
+        val actual = f.timings["Off Block"] ?: return null
+        fun minute(t: String): Long? {
+            val parts = t.split(":")
+            if (parts.size != 2) return null
+            val h = parts[0].toLongOrNull() ?: return null
+            val m = parts[1].toLongOrNull() ?: return null
+            if (h !in 0L..23L || m !in 0L..59L) return null
+            return h * 60 + m
+        }
+        val a = minute(actual) ?: return null
+        val b = minute(f.std) ?: return null
+        return ((a - b + 2160) % 1440) - 720
+    }
+    fun departureResult(f: SavedFlight): String {
+        val v = departureVariance(f) ?: return "Not recorded"
+        return when { v > 0 -> "$v min late"; v < 0 -> "${-v} min early"; else -> "On STD" }
+    }
+
     fun shareFlightReport(flight: SavedFlight) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -1519,27 +1541,6 @@ fun RampDutyApp() {
         }
     }
  
-    // Clock-only records do not carry actual event dates. Use nearest-day difference.
-    fun departureVariance(f: SavedFlight): Long? {
-        if (!f.taskType.endsWith("DEPARTURE") && !f.taskType.endsWith("TURNAROUND")) return null
-        // Chocks Off is not necessarily actual off-block; do not use it for OTP.
-        val actual = f.timings["Off Block"] ?: return null
-        fun minute(t: String): Long? {
-            val parts = t.split(":")
-            if (parts.size != 2) return null
-            val h = parts[0].toLongOrNull() ?: return null
-            val m = parts[1].toLongOrNull() ?: return null
-            if (h !in 0L..23L || m !in 0L..59L) return null
-            return h * 60 + m
-        }
-        val a = minute(actual) ?: return null
-        val b = minute(f.std) ?: return null
-        return ((a - b + 2160) % 1440) - 720
-    }
-    fun departureResult(f: SavedFlight): String {
-        val v = departureVariance(f) ?: return "Not recorded"
-        return when { v > 0 -> "$v min late"; v < 0 -> "${-v} min early"; else -> "On STD" }
-    }
     fun shiftMetrics(flights: List<SavedFlight>): List<Pair<String, String>> {
         val departures = flights.filter { it.taskType.endsWith("DEPARTURE") || it.taskType.endsWith("TURNAROUND") }
         val variances = departures.mapNotNull { departureVariance(it) }
