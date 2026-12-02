@@ -225,6 +225,9 @@ fun RampDutyApp() {
     var departureFlightNo by remember { mutableStateOf("") }
     var sta by remember { mutableStateOf("") }
     var std by remember { mutableStateOf("") }
+    var etd by remember { mutableStateOf("") }
+    var etdDate by remember { mutableStateOf("") }
+    var alerts by remember { mutableStateOf(false) }
     var registration by remember { mutableStateOf("") }
     var aircraft by remember { mutableStateOf("") }
     var stand by remember { mutableStateOf("") }
@@ -368,6 +371,9 @@ fun RampDutyApp() {
         departureFlightNo = ""
         sta = ""
         std = ""
+        etd = ""
+        etdDate = ""
+        alerts = false
         registration = ""
         aircraft = ""
         stand = ""
@@ -380,10 +386,61 @@ fun RampDutyApp() {
         offloadEntries.clear()
     }
  
+    val draftPrefs = remember { context.getSharedPreferences("ramp_active_drafts_v2", 0) }
+    var draftId by remember { mutableStateOf("") }
+    var draftRefresh by remember { mutableIntStateOf(0) }
+    fun draftJson(): JSONObject {
+        val obj = JSONObject()
+        obj.put("id", draftId).put("type", selectedTaskType).put("flight", flightNo)
+            .put("departure", departureFlightNo).put("sta", sta).put("std", std)
+            .put("etd", etd).put("etdDate", etdDate).put("alerts", alerts)
+            .put("registration", registration).put("aircraft", aircraft).put("stand", stand)
+            .put("notes", notes).put("date", flightDate).put("departureDate", departureDate)
+        obj.put("stamps", JSONArray().apply { stamps.forEach { put(JSONObject().put("name", it.name).put("time", it.time ?: "")) } })
+        obj.put("counts", JSONObject().apply { bagCounts.forEach { (k,v) -> put(k,v) } })
+        obj.put("d15", JSONArray().apply { d15Entries.forEach { put(JSONObject().put("pieces", it.pieces).put("time", it.time)) } })
+        obj.put("offload", JSONArray().apply { offloadEntries.forEach { put(JSONObject().put("start", it.startTime).put("end", it.endTime).put("pieces", it.pieces)) } })
+        return obj
+    }
+    fun persistDraft() {
+        if (draftId.isNotBlank() && selectedTaskType.isNotBlank()) {
+            draftPrefs.edit().putString(draftId, draftJson().toString()).apply()
+        }
+    }
+    fun resumeDraft(obj: JSONObject) {
+        persistDraft()
+        resetForm()
+        draftId = obj.getString("id")
+        selectedTaskType = obj.optString("type")
+        flightNo = obj.optString("flight"); departureFlightNo = obj.optString("departure")
+        sta = obj.optString("sta"); std = obj.optString("std"); etd = obj.optString("etd")
+        etdDate = obj.optString("etdDate"); alerts = obj.optBoolean("alerts")
+        registration = obj.optString("registration"); aircraft = obj.optString("aircraft")
+        stand = obj.optString("stand"); notes = obj.optString("notes")
+        flightDate = obj.optString("date", todayText); departureDate = obj.optString("departureDate", todayText)
+        val a = obj.optJSONArray("stamps") ?: JSONArray()
+        for (i in 0 until a.length()) { val x = a.getJSONObject(i); stamps.add(Stamp(x.getString("name"), x.optString("time").takeIf { it.isNotBlank() })) }
+        val c = obj.optJSONObject("counts") ?: JSONObject()
+        c.keys().forEach { bagCounts[it] = c.optString(it) }
+        val d = obj.optJSONArray("d15") ?: JSONArray()
+        for (i in 0 until d.length()) { val x = d.getJSONObject(i); d15Entries.add(D15Entry(x.optString("pieces"), x.optString("time"))) }
+        val o = obj.optJSONArray("offload") ?: JSONArray()
+        for (i in 0 until o.length()) { val x = o.getJSONObject(i); offloadEntries.add(OffloadEntry(x.optString("start"), x.optString("end"), x.optString("pieces"))) }
+        page = if (stamps.isEmpty()) AppPage.FLIGHT_SETUP else AppPage.ACTIVE_FLIGHT
+    }
+    LaunchedEffect(draftId) {
+        val key = draftId
+        if (key.isNotBlank()) snapshotFlow { draftJson().toString() }.collect { value ->
+            if (draftId == key && selectedTaskType.isNotBlank()) draftPrefs.edit().putString(key, value).apply()
+        }
+    }
+
     fun startNewTask(taskType: String) {
+        persistDraft()
         selectedTaskType = taskType
         selectedFlight = null
         resetForm()
+        draftId = UUID.randomUUID().toString()
         page = AppPage.FLIGHT_SETUP
     }
  
@@ -499,7 +556,11 @@ fun RampDutyApp() {
             calendar.get(Calendar.HOUR_OF_DAY),
             calendar.get(Calendar.MINUTE),
             true
-        ).show()
+        ).apply {
+            setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "N/A") { _, _ ->
+                stamps[index] = stamps[index].copy(time = "N/A")
+            }
+        }.show()
     }
  
     fun secondsBetween(first: String?, last: String?): Long? {
@@ -717,6 +778,9 @@ fun RampDutyApp() {
             Toast.LENGTH_SHORT
         ).show()
  
+        draftPrefs.edit().remove(draftId).apply()
+        draftId = ""
+        draftRefresh++
         resetForm()
         selectedTaskType = ""
         page = AppPage.HOME
@@ -1358,6 +1422,10 @@ fun RampDutyApp() {
             }
 
             y += 4f
+            if (flight.taskType.endsWith("DEPARTURE") || flight.taskType.endsWith("TURNAROUND")) {
+                sectionTitle("DEPARTURE PERFORMANCE")
+                performanceRow("Off-block vs STD", departureResult(flight))
+            }
             sectionTitle("NOTES")
             newPageIfNeeded(58f)
  
@@ -1451,6 +1519,42 @@ fun RampDutyApp() {
         }
     }
  
+    // Clock-only records do not carry actual event dates. Use nearest-day difference.
+    fun departureVariance(f: SavedFlight): Long? {
+        if (!f.taskType.endsWith("DEPARTURE") && !f.taskType.endsWith("TURNAROUND")) return null
+        // Chocks Off is not necessarily actual off-block; do not use it for OTP.
+        val actual = f.timings["Off Block"] ?: return null
+        fun minute(t: String): Long? {
+            val parts = t.split(":")
+            if (parts.size != 2) return null
+            val h = parts[0].toLongOrNull() ?: return null
+            val m = parts[1].toLongOrNull() ?: return null
+            if (h !in 0L..23L || m !in 0L..59L) return null
+            return h * 60 + m
+        }
+        val a = minute(actual) ?: return null
+        val b = minute(f.std) ?: return null
+        return ((a - b + 2160) % 1440) - 720
+    }
+    fun departureResult(f: SavedFlight): String {
+        val v = departureVariance(f) ?: return "Not recorded"
+        return when { v > 0 -> "$v min late"; v < 0 -> "${-v} min early"; else -> "On STD" }
+    }
+    fun shiftMetrics(flights: List<SavedFlight>): List<Pair<String, String>> {
+        val departures = flights.filter { it.taskType.endsWith("DEPARTURE") || it.taskType.endsWith("TURNAROUND") }
+        val variances = departures.mapNotNull { departureVariance(it) }
+        val by = flights.mapNotNull { f -> secondsBetween(getTime(f.timings, "Chocks On"), getTime(f.timings, "BY Last Bag", "BY Last Baggage")) }
+        val bt = flights.mapNotNull { f -> secondsBetween(getTime(f.timings, "Chocks On"), getTime(f.timings, "BT Last Bag", "BT Last Baggage")) }
+        return listOf(
+            "Off-block on/before STD" to variances.count { it <= 0 }.toString(),
+            "Off-block after STD" to variances.count { it > 0 }.toString(),
+            "Departure timing unavailable" to (departures.size - variances.size).toString(),
+            "Average BY last bag (${by.size})" to (if (by.isEmpty()) "—" else formatDuration(by.average().toLong())),
+            "Average BT last bag (${bt.size})" to (if (bt.isEmpty()) "—" else formatDuration(bt.average().toLong())),
+            "Total D-15 pieces" to flights.sumOf { f -> f.d15Entries.sumOf { it.pieces.toIntOrNull() ?: 0 } }.toString()
+        )
+    }
+
     fun flightsForShift(): List<SavedFlight> {
         val window = shiftWindowMillis() ?: return emptyList()
         val formatter = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).apply { isLenient = false }
@@ -1526,6 +1630,8 @@ fun RampDutyApp() {
             val totalTaskSeconds = flights.mapNotNull { f -> secondsBetween(getTime(f.timings, "Task Start", "Task Started"), getTime(f.timings, "Task End")) }.sum()
             canvas.drawText("Total Task Time: ${formatDuration(totalTaskSeconds)}", margin + 12f, y + 79f, body)
             y += 120f
+            shiftMetrics(flights).forEach { (label, value) -> line(label, value) }
+            ensure(30f)
             canvas.drawText("FLIGHT SUMMARY", margin, y, h); y += 16f
             flights.forEachIndexed { index, f ->
                 ensure(42f)
@@ -1546,6 +1652,7 @@ fun RampDutyApp() {
                 line("A/C Regi / Type", "${f.registration} / ${f.aircraft}")
                 line("Stand", f.stand)
                 line("STA / STD", "${f.sta.ifBlank { "—" }} / ${f.std.ifBlank { "—" }}")
+                if (f.taskType.endsWith("DEPARTURE") || f.taskType.endsWith("TURNAROUND")) line("Off-block vs STD", departureResult(f))
                 line("Task Start / End", "${displayTime(getTime(f.timings, "Task Start", "Task Started"))} / ${displayTime(getTime(f.timings, "Task End"))}")
                 y += 5f; canvas.drawText("RECORDED TIMINGS", margin, y, h); y += 16f
                 namesForTask(f.taskType).filter { it != "D-15 Baggage Received" }.forEach { name -> line(name, displayTime(f.timings[name])) }
@@ -1635,6 +1742,9 @@ fun RampDutyApp() {
     }
  
     fun goHome() {
+        persistDraft()
+        draftId = ""
+        draftRefresh++
         selectedFlight = null
         selectedTaskType = ""
         resetForm()
@@ -1642,6 +1752,9 @@ fun RampDutyApp() {
     }
  
     fun goHistory() {
+        persistDraft()
+        draftId = ""
+        draftRefresh++
         selectedFlight = null
         historySearch = ""
         page = AppPage.HISTORY
@@ -1816,6 +1929,15 @@ fun RampDutyApp() {
                             }
  
                             item {
+                                val drafts = remember(draftRefresh, page) { draftPrefs.all.values.mapNotNull { runCatching { JSONObject(it as String) }.getOrNull() } }
+                                Text("Active Flights (${drafts.size})", fontWeight = FontWeight.Bold)
+                                drafts.forEach { obj ->
+                                    OutlinedButton(onClick = { resumeDraft(obj) }, modifier = Modifier.fillMaxWidth()) {
+                                        Text("${obj.optString("flight").ifBlank { "New flight" }} • ${obj.optString("type")} • ${obj.optString("stand")} • STD ${obj.optString("std")}")
+                                    }
+                                }
+                            }
+                            item {
                                 OperationCard(
                                     title = "ARRIVAL",
                                     subtitle = "Arrival handling timings",
@@ -1885,7 +2007,7 @@ fun RampDutyApp() {
                             onTaskTypeChange = { selectedTaskType = it },
                             onBack = { goHome() },
                             onStart = {
-                                initializeStampsForTask(selectedTaskType)
+                                if (stamps.isEmpty()) initializeStampsForTask(selectedTaskType)
                                 page = AppPage.ACTIVE_FLIGHT
                             }
                         )
@@ -1942,6 +2064,21 @@ fun RampDutyApp() {
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(9.dp)
                             ) {
+                            if (selectedTaskType in setOf("DEPARTURE", "TURNAROUND", "FREIGHTER_DEPARTURE", "FREIGHTER_TURNAROUND")) {
+                                item(key = "std-countdown") {
+                                    OutlinedTextField(value = etd, onValueChange = { etd = it }, label = { Text("Revised ETD (HH:mm)") }, modifier = Modifier.fillMaxWidth())
+                                    OutlinedButton(onClick = { showFlightDatePicker(etdDate.ifBlank { if (selectedTaskType.endsWith("TURNAROUND")) departureDate else flightDate }) { etdDate = it } }) { Text("ETD date: ${etdDate.ifBlank { if (selectedTaskType.endsWith("TURNAROUND")) departureDate else flightDate }}") }
+                                    Row(verticalAlignment = Alignment.CenterVertically) { Switch(checked = alerts, onCheckedChange = { alerts = it }); Text("D-15 / D-5 haptic alerts (screen open)") }
+                                    DepartureCountdownCard(
+                                        alerts = alerts,
+                                        std = std,
+                                        date = if (selectedTaskType.endsWith("TURNAROUND")) departureDate else flightDate,
+                                        completed = stamps.any { it.name in setOf("Off Block", "Chocks Off") && !it.time.isNullOrBlank() && it.time != "N/A" }
+                                    )
+                                    if (etd.isNotBlank()) DepartureCountdownCard(std = etd, date = etdDate.ifBlank { if (selectedTaskType.endsWith("TURNAROUND")) departureDate else flightDate }, completed = stamps.any { it.name in setOf("Off Block", "Chocks Off") && !it.time.isNullOrBlank() && it.time != "N/A" }, label = "ETD")
+                                    Text(when { stamps.any { it.name in setOf("Off Block", "Chocks Off") && !it.time.isNullOrBlank() && it.time != "N/A" } -> "Status: Off-block recorded"; stamps.any { it.name in setOf("Last Bag Loaded", "Loading End") && !it.time.isNullOrBlank() } -> "Status: Loading recorded complete"; stamps.any { !it.time.isNullOrBlank() } -> "Status: In progress"; else -> "Status: Not started" })
+                                }
+                            }
                             items(
                                 displayRowsForTask(selectedTaskType),
                                 key = { "active-${it.left}-${it.right ?: ""}" }
@@ -2213,6 +2350,7 @@ fun RampDutyApp() {
                                 ) {
                                     item {
                                         FlightInfoCard(flight)
+                                        if (flight.taskType.endsWith("DEPARTURE") || flight.taskType.endsWith("TURNAROUND")) Text("Off-block vs STD: ${departureResult(flight)}", fontWeight = FontWeight.Bold, color = Navy)
                                     }
  
                                     item {
@@ -2441,6 +2579,7 @@ fun RampDutyApp() {
                                             Text("Turnaround: ${shiftFlights.count { it.taskType == "TURNAROUND" }}")
                                             Text("Freighter: ${shiftFlights.count { it.taskType.startsWith("FREIGHTER_") }} (A ${shiftFlights.count { it.taskType == "FREIGHTER_ARRIVAL" }} / D ${shiftFlights.count { it.taskType == "FREIGHTER_DEPARTURE" }} / T ${shiftFlights.count { it.taskType == "FREIGHTER_TURNAROUND" }})")
                                             Text("Total Task Time: ${formatDuration(totalTaskSeconds)}", fontWeight = FontWeight.Bold, color = Navy)
+                                            shiftMetrics(shiftFlights).forEach { (label, value) -> Text("$label: $value") }
                                             Text("Incomplete Tasks: ${incompleteFlights.size}", color = if (incompleteFlights.isEmpty()) Color(0xFF087A2F) else Color(0xFFD31313), fontWeight = FontWeight.Bold)
                                         }
                                     }
@@ -3428,6 +3567,7 @@ fun TimestampCell(
             ) {
                 Text("RECORD")
             }
+            TextButton(onClick = onEdit) { Text("EDIT / N/A", color = themeColor) }
         } else {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -3835,6 +3975,68 @@ fun SavedTimingRow(
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
+            }
+        }
+    }
+}
+
+
+private fun departureTargetMillis(date: String, time: String): Long? {
+    if (!Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]").matches(time.trim())) return null
+    return runCatching {
+        SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).apply {
+            isLenient = false
+            timeZone = TimeZone.getTimeZone("Asia/Dubai")
+        }.parse("$date ${time.trim()}")?.time
+    }.getOrNull()
+}
+
+@Composable
+private fun DepartureCountdownCard(std: String, date: String, completed: Boolean, label: String = "STD", alerts: Boolean = false) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    var previous by remember(std, date, alerts) { mutableStateOf<Long?>(null) }
+    val target = remember(std, date) { departureTargetMillis(date, std) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(target, completed, alerts) {
+        if (!completed && target != null) {
+            while (true) {
+                now = System.currentTimeMillis()
+                val left = target - now
+                val old = previous
+                if (alerts && old != null && listOf(900000L, 300000L).any { old > it && left <= it && left > 0 }) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                previous = left
+                delay(1000)
+            }
+        }
+    }
+    val remaining = target?.minus(now) ?: 0L
+    val color = when {
+        completed -> Color(0xFF087A2F)
+        target == null -> Color.DarkGray
+        remaining <= 300000L -> Color(0xFFB91C1C)
+        remaining <= 900000L -> Color(0xFFB45309)
+        remaining <= 1800000L -> Color(0xFF806000)
+        else -> Color(0xFF087A2F)
+    }
+    val seconds = if (remaining > 0) (remaining + 999) / 1000 else -remaining / 1000
+    val clock = String.format(Locale.US, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.10f))) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("$label • $date • $std (UAE)", color = color, fontWeight = FontWeight.SemiBold)
+            Text(when {
+                completed -> "COUNTDOWN STOPPED"
+                target == null -> "Enter valid $label (HH:mm)"
+                remaining < 0 -> "$label EXCEEDED"
+                else -> "TIME REMAINING TO $label"
+            }, color = color, style = MaterialTheme.typography.labelLarge)
+            if (!completed && target != null) {
+                Text(clock, color = color, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.headlineLarge)
+                Text("Hours : Minutes : Seconds", color = color)
+            }
+            if (!completed && target != null) {
+                val milestoneFormat = SimpleDateFormat("dd/MM HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("Asia/Dubai") }
+                Text(listOf(60, 45, 30, 15, 10, 5).joinToString("   •   ") { "D-$it ${milestoneFormat.format(Date(target - it * 60000L))}" }, style = MaterialTheme.typography.bodySmall)
+                Text("Schedule reference only • Follow SOP", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
