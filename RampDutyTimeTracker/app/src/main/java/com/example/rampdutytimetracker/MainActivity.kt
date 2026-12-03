@@ -108,17 +108,28 @@ private val PaleBlue = Color(0xFFEAF2FF)
 private val SoftBlue = Color(0xFFF6F9FF)
  
 class MainActivity : ComponentActivity() {
+    private val openFlight = mutableStateOf<String?>(null)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openFlight.value = intent.getStringExtra("ramp_open_draft")
+    }
+    override fun onResume() {
+        super.onResume()
+        RampAlerts.sync(this)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        openFlight.value = intent.getStringExtra("ramp_open_draft")
         setContent {
-            RampDutyApp()
+            RampDutyApp(openFlight.value) { openFlight.value = null }
         }
     }
 }
  
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RampDutyApp() {
+fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
     val context = LocalContext.current
  
     val arrivalNames = listOf(
@@ -240,7 +251,7 @@ fun RampDutyApp() {
     var etaDate by remember { mutableStateOf("") }
     var mgt by remember { mutableStateOf("") }
     var manualEtd by remember { mutableStateOf(false) }
-    var alerts by remember { mutableStateOf(false) }
+    var alerts by remember { mutableStateOf(true) }
     var registration by remember { mutableStateOf("") }
     var aircraft by remember { mutableStateOf("") }
     var stand by remember { mutableStateOf("") }
@@ -388,7 +399,7 @@ fun RampDutyApp() {
         etd = ""
         etdDate = ""
         eta = ""; etaDate = ""; mgt = ""; manualEtd = false
-        alerts = false
+        alerts = true
         registration = ""
         aircraft = ""
         stand = ""
@@ -446,7 +457,11 @@ fun RampDutyApp() {
     }
     fun persistDraft() {
         if (draftId.isNotBlank() && selectedTaskType.isNotBlank()) {
-            draftPrefs.edit().putString(draftId, draftJson().toString()).apply()
+            val value = draftJson().toString()
+            if (draftPrefs.getString(draftId, null) != value) {
+                if (draftPrefs.edit().putString(draftId, value).commit()) RampAlerts.sync(context)
+                else Toast.makeText(context, "Auto save failed", Toast.LENGTH_LONG).show()
+            }
         }
     }
     fun resumeDraft(obj: JSONObject) {
@@ -457,7 +472,7 @@ fun RampDutyApp() {
         selectedTaskType = obj.optString("type")
         flightNo = obj.optString("flight"); departureFlightNo = obj.optString("departure")
         sta = obj.optString("sta"); std = obj.optString("std"); etd = obj.optString("etd")
-        eta = obj.optString("eta"); etaDate = obj.optString("etaDate"); mgt = obj.optString("mgt"); manualEtd = obj.optBoolean("manualEtd", obj.optString("etd").isNotBlank()); etdDate = obj.optString("etdDate"); alerts = obj.optBoolean("alerts")
+        eta = obj.optString("eta"); etaDate = obj.optString("etaDate"); mgt = obj.optString("mgt"); manualEtd = obj.optBoolean("manualEtd", obj.optString("etd").isNotBlank()); etdDate = obj.optString("etdDate"); alerts = obj.optBoolean("alerts", true)
         registration = obj.optString("registration"); aircraft = obj.optString("aircraft")
         stand = obj.optString("stand"); notes = obj.optString("notes")
         flightDate = obj.optString("date", todayText); departureDate = obj.optString("departureDate", todayText)
@@ -475,10 +490,33 @@ fun RampDutyApp() {
     LaunchedEffect(draftId) {
         val key = draftId
         if (key.isNotBlank()) snapshotFlow { draftJson().toString() }.collect { value ->
-            if (draftId == key && selectedTaskType.isNotBlank()) draftPrefs.edit().putString(key, value).apply()
+            if (draftId == key && selectedTaskType.isNotBlank()) persistDraft()
         }
     }
 
+    LaunchedEffect(openDraft) {
+        if (openDraft != null) {
+            draftPrefs.getString(openDraft, null)?.let { raw ->
+                runCatching { JSONObject(raw) }.getOrNull()?.let { resumeDraft(it) }
+            }
+            onOpened()
+        }
+    }
+    val activity = context as? android.app.Activity
+    DisposableEffect(activity) {
+        val app = activity?.application
+        val callbacks = object : android.app.Application.ActivityLifecycleCallbacks {
+            override fun onActivityPaused(a: android.app.Activity) { if (a == activity) persistDraft() }
+            override fun onActivityCreated(a: android.app.Activity, b: Bundle?) {}
+            override fun onActivityStarted(a: android.app.Activity) {}
+            override fun onActivityResumed(a: android.app.Activity) {}
+            override fun onActivityStopped(a: android.app.Activity) {}
+            override fun onActivitySaveInstanceState(a: android.app.Activity, b: Bundle) { if (a == activity) persistDraft() }
+            override fun onActivityDestroyed(a: android.app.Activity) {}
+        }
+        app?.registerActivityLifecycleCallbacks(callbacks)
+        onDispose { app?.unregisterActivityLifecycleCallbacks(callbacks) }
+    }
     fun startNewTask(taskType: String) {
         persistDraft()
         selectedTaskType = taskType
@@ -578,6 +616,7 @@ fun RampDutyApp() {
  
     fun resetStamp(index: Int) {
         stamps[index] = stamps[index].copy(time = null)
+        persistDraft()
     }
  
     fun editStamp(index: Int) {
@@ -597,6 +636,7 @@ fun RampDutyApp() {
             { _, hour, minute ->
                 val newTime = String.format(Locale.getDefault(), "%02d:%02d", hour, minute)
                 stamps[index] = stamps[index].copy(time = newTime)
+                persistDraft()
             },
             calendar.get(Calendar.HOUR_OF_DAY),
             calendar.get(Calendar.MINUTE),
@@ -604,6 +644,7 @@ fun RampDutyApp() {
         ).apply {
             setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "N/A") { _, _ ->
                 stamps[index] = stamps[index].copy(time = "N/A")
+                persistDraft()
             }
         }.show()
     }
@@ -820,8 +861,13 @@ fun RampDutyApp() {
             offloadList = offloadEntries
         )
  
-        array.put(obj)
-        prefs.edit().putString("flights", array.toString()).apply()
+        obj.put("draftId", draftId)
+        val existing = (0 until array.length()).firstOrNull { draftId.isNotBlank() && array.optJSONObject(it)?.optString("draftId") == draftId }
+        if (existing == null) array.put(obj) else array.put(existing, obj)
+        if (!prefs.edit().putString("flights", array.toString()).commit()) {
+            Toast.makeText(context, "Save failed; draft retained", Toast.LENGTH_LONG).show()
+            return
+        }
  
         Toast.makeText(
             context,
@@ -829,7 +875,8 @@ fun RampDutyApp() {
             Toast.LENGTH_SHORT
         ).show()
  
-        draftPrefs.edit().remove(draftId).apply()
+        draftPrefs.edit().remove(draftId).commit()
+        RampAlerts.sync(context)
         draftId = ""
         draftRefresh++
         resetForm()
@@ -875,6 +922,7 @@ fun RampDutyApp() {
             offloadList = offloadEntries
         )
  
+        updated.put("draftId", array.optJSONObject(original.storageIndex)?.optString("draftId") ?: "")
         array.put(original.storageIndex, updated)
         prefs.edit().putString("flights", array.toString()).apply()
  
@@ -1801,8 +1849,10 @@ fun RampDutyApp() {
             OutlinedTextField(etd, { etd = it }, label = { Text("Revised ETD (HH:mm)") }, modifier = Modifier.fillMaxWidth())
             OutlinedButton(onClick = { showFlightDatePicker(etdDate.ifBlank { depDate }) { etdDate = it } }) { Text("ETD date: ${etdDate.ifBlank { depDate }}") }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) { Switch(alerts, { alerts = it }); Text("D-15 / D-5 haptic alerts") }
-        LiveSummary(selectedTaskType, sta, std, flightDate, depDate, eta, etaDate, etd, etdDate, mgt, manualEtd, times, alerts)
+        if (!selectedTaskType.endsWith("ARRIVAL") && draftId.isNotBlank()) {
+            Row(verticalAlignment = Alignment.CenterVertically) { Switch(alerts, { alerts = it; persistDraft() }); Text("Departure notifications") }
+        }
+        LiveSummary(selectedTaskType, sta, std, flightDate, depDate, eta, etaDate, etd, etdDate, mgt, manualEtd, times, false)
     }
 
     fun checkMissingAndSave(isUpdate: Boolean) {
@@ -1849,7 +1899,7 @@ fun RampDutyApp() {
         when (page) {
             AppPage.HISTORY_DETAILS -> page = AppPage.HISTORY
             AppPage.EDIT_SAVED_FLIGHT -> page = AppPage.HISTORY_DETAILS
-            AppPage.ACTIVE_FLIGHT -> page = AppPage.FLIGHT_SETUP
+            AppPage.ACTIVE_FLIGHT -> { persistDraft(); page = AppPage.FLIGHT_SETUP }
             AppPage.FLIGHT_SETUP -> goHome()
             AppPage.HISTORY -> goHome()
             AppPage.SHIFT_REPORT -> goHome()
@@ -1942,6 +1992,7 @@ fun RampDutyApp() {
                 d.keys().forEach { k -> editor.putString(k, d.getJSONObject(k).toString()) }
                 val ok = context.getSharedPreferences("ramp_history", 0).edit().putString("flights", backup.getJSONArray("history").toString()).commit()
                 val draftsOk = editor.commit()
+                RampAlerts.sync(context)
                 resetForm(); selectedTaskType = ""; selectedFlight = null; draftRefresh++; historyRefreshKey++; pendingBackup = null
                 Toast.makeText(context, if (ok && draftsOk) "Backup restored" else "Restore incomplete; retry backup", Toast.LENGTH_LONG).show()
             }) { Text("REPLACE & RESTORE") } }, dismissButton = { TextButton(onClick = { pendingBackup = null }) { Text("CANCEL") } })
@@ -2028,9 +2079,10 @@ fun RampDutyApp() {
                             }
  
                             item {
-                                val drafts = remember(draftRefresh, page) { draftPrefs.all.values.mapNotNull { runCatching { JSONObject(it as String) }.getOrNull() }.filter { it.optString("flight").isNotBlank() } }
+                                val drafts = remember(draftRefresh, page) { draftPrefs.all.values.mapNotNull { runCatching { JSONObject(it as String) }.getOrNull() }.filter { it.optString("flight").isNotBlank() && !RampAlerts.finalized(context, it.optString("id")) } }
                                 val saved = remember(historyRefreshKey, page) { loadHistory().filter { it.flightNo.isNotBlank() && !validClock(it.timings["Task End"]) } }
                                 Text("Live Flight Dashboard (${drafts.size + saved.size})", fontWeight = FontWeight.Bold)
+                                DepartureAlertSettings()
                                 BaggageKpiSettings()
                                 if (drafts.isEmpty() && saved.isEmpty()) Text("No Active Flights")
                                 drafts.forEach { obj ->
@@ -2135,6 +2187,7 @@ fun RampDutyApp() {
                             onStart = {
                                 if (stamps.isEmpty()) initializeStampsForTask(selectedTaskType)
                                 page = AppPage.ACTIVE_FLIGHT
+                                persistDraft()
                             }
                         )
                     }
@@ -2167,6 +2220,7 @@ fun RampDutyApp() {
                                     navigationIcon = {
                                         IconButton(
                                             onClick = {
+                                                persistDraft()
                                                 page = AppPage.FLIGHT_SETUP
                                             }
                                         ) {
@@ -4293,3 +4347,128 @@ private fun BaggageKpiSettings() {
     }
 }
 
+// Persistent, per-draft departure reminders. All timestamps use UAE local time.
+private object RampAlerts {
+    private const val CHANNEL = "ramp_departure_alerts"
+    private val offsets = listOf(15, 10, 5, 0)
+    private fun settings(c: Context) = c.getSharedPreferences("ramp_alert_settings", 0)
+    fun enabled(c: Context, n: Int) = settings(c).getBoolean("D$n", true)
+    fun set(c: Context, n: Int, value: Boolean) { settings(c).edit().putBoolean("D$n", value).commit(); sync(c) }
+    fun finalized(c: Context, id: String): Boolean {
+        if (id.isBlank()) return false
+        val a = runCatching { JSONArray(c.getSharedPreferences("ramp_history",0).getString("flights","[]") ?: "[]") }.getOrDefault(JSONArray())
+        return (0 until a.length()).any { a.optJSONObject(it)?.optString("draftId") == id }
+    }
+    private fun draft(c: Context, id: String): JSONObject? = runCatching {
+        JSONObject(c.getSharedPreferences("ramp_active_drafts_v2",0).getString(id,null) ?: return null)
+    }.getOrNull()
+    private fun target(c: Context, o: JSONObject): Long? {
+        val type = o.optString("type")
+        if (!type.endsWith("DEPARTURE") && !type.endsWith("TURNAROUND")) return null
+        if (!o.optBoolean("alerts",true) || o.optString("flight").isBlank() || finalized(c,o.optString("id"))) return null
+        val a = o.optJSONArray("stamps") ?: return null
+        if (a.length() == 0) return null
+        val times = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.associate { it.optString("name") to it.optString("time") }
+        if (validClock(times["Off Block"]) || validClock(times["Task End"])) return null
+        val date = o.optString("date")
+        return effectiveDeparture(type,o.optString("std"),if(type.endsWith("TURNAROUND")) o.optString("departureDate") else date,o.optString("sta"),date,o.optString("eta"),o.optString("etaDate"),o.optString("mgt"),o.optBoolean("manualEtd"),o.optString("etd"),o.optString("etdDate"),times)
+    }
+    private fun pending(c: Context, id: String, n: Int, target: Long): android.app.PendingIntent {
+        val i = Intent(c, RampAlertReceiver::class.java).apply {
+            data = android.net.Uri.parse("ramp-alert://departure/$id/$n")
+            putExtra("id",id); putExtra("offset",n); putExtra("target",target)
+        }
+        return android.app.PendingIntent.getBroadcast(c,0,i,android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+    }
+    fun sync(c: Context) {
+        val am = c.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        val ledger = c.getSharedPreferences("ramp_alarm_ledger",0)
+        val old = ledger.getStringSet("scheduled",emptySet())?.toSet() ?: emptySet()
+        val next = mutableSetOf<String>()
+        val now = System.currentTimeMillis()
+        val drafts = c.getSharedPreferences("ramp_active_drafts_v2",0)
+        for (id in drafts.all.keys) {
+            val o = draft(c,id) ?: continue
+            val t = target(c,o) ?: continue
+            for (n in offsets) {
+                if (!enabled(c,n)) continue
+                val at = t - n * 60000L
+                if (at <= now) continue
+                val key = "$id|$n|$t"
+                next.add(key)
+                if (key in old) continue
+                val p = pending(c,id,n,t)
+                try {
+                    if (android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP,at,p)
+                    else am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP,at,p)
+                } catch (_: SecurityException) { am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP,at,p) }
+            }
+        }
+        val identities = next.map { it.substringBeforeLast('|') }.toSet()
+        for (key in old - next) {
+            if (key.substringBeforeLast('|') in identities) continue
+            val p = key.split('|'); if(p.size != 3) continue
+            val n = p[1].toIntOrNull() ?: continue
+            am.cancel(pending(c,p[0],n,0L))
+        }
+        ledger.edit().putStringSet("scheduled",next).commit()
+    }
+    fun rebuild(c: Context) {
+        c.getSharedPreferences("ramp_alarm_ledger",0).edit().clear().commit()
+        sync(c)
+    }
+    fun deliver(c: Context, i: Intent) {
+        val id = i.getStringExtra("id") ?: return
+        val n = i.getIntExtra("offset",-1)
+        val t = i.getLongExtra("target",0L)
+        val o = draft(c,id) ?: return
+        if (n !in offsets || !enabled(c,n) || target(c,o) != t) return
+        val now = System.currentTimeMillis()
+        val at = t - n * 60000L
+        // Suppress obsolete alerts when Android delays an inexact alarm.
+        if (now < at || now - at >= 300000L) return
+        if (android.os.Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(android.app.NotificationChannel(CHANNEL,"Departure alerts",android.app.NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) })
+        }
+        val open = Intent(c,MainActivity::class.java).apply {
+            data = android.net.Uri.parse("ramp-open://flight/$id")
+            putExtra("ramp_open_draft",id)
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val p = android.app.PendingIntent.getActivity(c,0,open,android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+        val flight = o.optString("departure").ifBlank { o.optString("flight") }
+        val body = "$flight • Stand ${o.optString("stand")} • Departure ${uaeFormat(t,"HH:mm")}" 
+        val title = if(n == 0) "D-0: Departure time reached" else "D-$n: $n minutes to departure"
+        val builder = if(android.os.Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(c,CHANNEL) else android.app.Notification.Builder(c)
+        val notification = builder.setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(body).setStyle(android.app.Notification.BigTextStyle().bigText(body)).setContentIntent(p).setAutoCancel(true).setDefaults(android.app.Notification.DEFAULT_ALL).setPriority(android.app.Notification.PRIORITY_HIGH).build()
+        nm.notify("$id-$n",n,notification)
+    }
+}
+
+class RampAlertReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED || intent.action == "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED") RampAlerts.rebuild(context)
+        else RampAlerts.deliver(context,intent)
+    }
+}
+
+@Composable
+private fun DepartureAlertSettings() {
+    val c = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { RampAlerts.rebuild(c) }
+    OutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) { Text("Departure Alert Settings") }
+    if (expanded) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) OutlinedButton(onClick = { permission.launch("android.permission.POST_NOTIFICATIONS") }) { Text("Allow notifications") }
+        if (android.os.Build.VERSION.SDK_INT >= 31) OutlinedButton(onClick = {
+            runCatching { c.startActivity(Intent("android.settings.REQUEST_SCHEDULE_EXACT_ALARM",android.net.Uri.parse("package:${c.packageName}"))) }
+        }) { Text("Allow precise alarms") }
+        listOf(15,10,5,0).forEach { n ->
+            var checked by remember(n) { mutableStateOf(RampAlerts.enabled(c,n)) }
+            Row(verticalAlignment = Alignment.CenterVertically) { Switch(checked,{ checked = it; RampAlerts.set(c,n,it) }); Text("D-$n notification") }
+        }
+        Text("Allow notifications and precise alarms for timely alerts. Android battery restrictions may delay alerts.")
+    }
+}
