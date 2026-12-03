@@ -85,7 +85,11 @@ data class SavedFlight(
     val offloadEntries: List<OffloadEntry> = emptyList(),
     val storageIndex: Int,
     val etd: String = "",
-    val etdDate: String = ""
+    val etdDate: String = "",
+    val eta: String = "",
+    val etaDate: String = "",
+    val mgt: String = "",
+    val manualEtd: Boolean = false
 )
  
 private enum class AppPage {
@@ -191,7 +195,7 @@ fun RampDutyApp() {
         "Task Start", "Task End", "Step End", "GPU End", "A/C End",
         "Hold Open", "Hold Close", "LDL Start", "LDL End",
         "MDL Start", "MDL End", "Conveyor Start", "Conveyor End",
-        "Loading Start", "Loading End", "LIR Received", "Cargo Received", "Chocks Off"
+        "Loading Start", "Loading End", "LIR Received", "Cargo Received", "Chocks Off", "Off Block"
     )
 
     val freighterTurnaroundNames = listOf(
@@ -199,7 +203,7 @@ fun RampDutyApp() {
         "Step Start", "Step End", "GPU Start", "GPU End", "A/C Start", "A/C End",
         "Hold Open", "Hold Close", "LDL Start", "LDL End", "MDL Start", "MDL End",
         "Conveyor Start", "Conveyor End", "Ofldng Start", "Ofldng End",
-        "Loading Start", "Loading End", "LIR Received", "Cargo Received", "Chocks Off"
+        "Loading Start", "Loading End", "LIR Received", "Cargo Received", "Chocks Off", "Off Block"
     )
  
     val allKnownNames = (
@@ -232,6 +236,10 @@ fun RampDutyApp() {
     var std by remember { mutableStateOf("") }
     var etd by remember { mutableStateOf("") }
     var etdDate by remember { mutableStateOf("") }
+    var eta by remember { mutableStateOf("") }
+    var etaDate by remember { mutableStateOf("") }
+    var mgt by remember { mutableStateOf("") }
+    var manualEtd by remember { mutableStateOf(false) }
     var alerts by remember { mutableStateOf(false) }
     var registration by remember { mutableStateOf("") }
     var aircraft by remember { mutableStateOf("") }
@@ -337,7 +345,7 @@ fun RampDutyApp() {
                 TaskDisplayRow("Conveyor Start", "Conveyor End"),
                 TaskDisplayRow("Loading Start", "Loading End"),
                 TaskDisplayRow("LIR Received", "Cargo Received"),
-                TaskDisplayRow("Chocks Off")
+                TaskDisplayRow("Chocks Off", "Off Block")
             )
 
             "FREIGHTER_TURNAROUND" -> listOf(
@@ -353,7 +361,7 @@ fun RampDutyApp() {
                 TaskDisplayRow("Ofldng Start", "Ofldng End"),
                 TaskDisplayRow("Loading Start", "Loading End"),
                 TaskDisplayRow("LIR Received", "Cargo Received"),
-                TaskDisplayRow("Chocks Off")
+                TaskDisplayRow("Chocks Off", "Off Block")
             )
  
             else -> emptyList()
@@ -379,6 +387,7 @@ fun RampDutyApp() {
         std = ""
         etd = ""
         etdDate = ""
+        eta = ""; etaDate = ""; mgt = ""; manualEtd = false
         alerts = false
         registration = ""
         aircraft = ""
@@ -426,7 +435,7 @@ fun RampDutyApp() {
         val obj = JSONObject()
         obj.put("id", draftId).put("type", selectedTaskType).put("flight", flightNo)
             .put("departure", departureFlightNo).put("sta", sta).put("std", std)
-            .put("etd", etd).put("etdDate", etdDate).put("alerts", alerts)
+            .put("etd", etd).put("etdDate", etdDate).put("eta", eta).put("etaDate", etaDate).put("mgt", mgt).put("manualEtd", manualEtd).put("alerts", alerts)
             .put("registration", registration).put("aircraft", aircraft).put("stand", stand)
             .put("notes", notes).put("date", flightDate).put("departureDate", departureDate)
         obj.put("stamps", JSONArray().apply { stamps.forEach { put(JSONObject().put("name", it.name).put("time", it.time ?: "")) } })
@@ -442,12 +451,13 @@ fun RampDutyApp() {
     }
     fun resumeDraft(obj: JSONObject) {
         persistDraft()
+        selectedFlight = null
         resetForm()
         draftId = obj.getString("id")
         selectedTaskType = obj.optString("type")
         flightNo = obj.optString("flight"); departureFlightNo = obj.optString("departure")
         sta = obj.optString("sta"); std = obj.optString("std"); etd = obj.optString("etd")
-        etdDate = obj.optString("etdDate"); alerts = obj.optBoolean("alerts")
+        eta = obj.optString("eta"); etaDate = obj.optString("etaDate"); mgt = obj.optString("mgt"); manualEtd = obj.optBoolean("manualEtd", obj.optString("etd").isNotBlank()); etdDate = obj.optString("etdDate"); alerts = obj.optBoolean("alerts")
         registration = obj.optString("registration"); aircraft = obj.optString("aircraft")
         stand = obj.optString("stand"); notes = obj.optString("notes")
         flightDate = obj.optString("date", todayText); departureDate = obj.optString("departureDate", todayText)
@@ -459,7 +469,8 @@ fun RampDutyApp() {
         for (i in 0 until d.length()) { val x = d.getJSONObject(i); d15Entries.add(D15Entry(x.optString("pieces"), x.optString("time"))) }
         val o = obj.optJSONArray("offload") ?: JSONArray()
         for (i in 0 until o.length()) { val x = o.getJSONObject(i); offloadEntries.add(OffloadEntry(x.optString("start"), x.optString("end"), x.optString("pieces"))) }
-        page = if (stamps.isEmpty()) AppPage.FLIGHT_SETUP else AppPage.ACTIVE_FLIGHT
+        if (stamps.isEmpty()) stamps.addAll(namesForTask(selectedTaskType).map { Stamp(it) })
+        page = AppPage.ACTIVE_FLIGHT
     }
     LaunchedEffect(draftId) {
         val key = draftId
@@ -483,7 +494,7 @@ fun RampDutyApp() {
     }
  
     fun currentTime(): String {
-        return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        return uaeFormat(System.currentTimeMillis(), "HH:mm")
     }
 
     fun parseShiftDate(value: String): Calendar? {
@@ -702,7 +713,7 @@ fun RampDutyApp() {
                     offloadEntries = offloadList,
                     storageIndex = i,
                     etd = item.optString("etd"),
-                    etdDate = item.optString("etdDate")
+                    etdDate = item.optString("etdDate"), eta = item.optString("eta"), etaDate = item.optString("etaDate"), mgt = item.optString("mgt"), manualEtd = item.optBoolean("manualEtd", item.optString("etd").isNotBlank())
                 )
             )
         }
@@ -733,8 +744,10 @@ fun RampDutyApp() {
         obj.put("departureFlightNo", departureFlightNumber)
         obj.put("sta", staTime)
         obj.put("std", stdTime)
-        obj.put("etd", etd)
-        obj.put("etdDate", etdDate.ifBlank { departureDateText })
+        val target = if (taskType.endsWith("ARRIVAL")) null else effectiveDeparture(taskType, stdTime, departureDateText, staTime, flightDateText, eta, etaDate, mgt, manualEtd, etd, etdDate, stampList.associate { it.name to (it.time ?: "") })
+        obj.put("etd", if (taskType.endsWith("ARRIVAL")) "" else target?.let { uaeFormat(it, "HH:mm") } ?: etd)
+        obj.put("etdDate", target?.let { uaeFormat(it, "dd/MM/yyyy") } ?: etdDate.ifBlank { departureDateText })
+        obj.put("eta", eta).put("etaDate", etaDate).put("mgt", mgt).put("manualEtd", manualEtd)
         obj.put("registration", reg)
         obj.put("aircraft", aircraftType)
         obj.put("stand", standNumber)
@@ -871,28 +884,7 @@ fun RampDutyApp() {
             Toast.LENGTH_SHORT
         ).show()
  
-        selectedFlight = SavedFlight(
-            flightNo = flightNo,
-            departureFlightNo = departureFlightNo,
-            sta = sta,
-            std = std,
-            registration = registration,
-            aircraft = aircraft,
-            stand = stand,
-            date = original.date,
-            flightDate = flightDate,
-            departureDate = if (selectedTaskType == "TURNAROUND" || selectedTaskType == "FREIGHTER_TURNAROUND") departureDate else flightDate,
-            notes = notes,
-            taskType = selectedTaskType,
-            timings = stamps.associate { it.name to (it.time ?: "") },
-            bagCounts = bagCounts.toMap(),
-            d15Entries = d15Entries.toList(),
-            offloadEntries = offloadEntries.toList(),
-            storageIndex = original.storageIndex,
-            etd = etd,
-            etdDate = etdDate.ifBlank { departureDate.ifBlank { flightDate } }
-        )
- 
+        selectedFlight = loadHistory().firstOrNull { it.storageIndex == original.storageIndex }
         historyRefreshKey++
         page = AppPage.HISTORY_DETAILS
     }
@@ -997,7 +989,8 @@ fun RampDutyApp() {
         appendLine()
         if (flight.taskType.endsWith("DEPARTURE") || flight.taskType.endsWith("TURNAROUND")) appendLine("Off-block vs STD: ${departureResult(flight)}")
         if (flight.etd.isNotBlank()) appendLine("Revised ETD: ${flight.etdDate} ${flight.etd} • Off-block vs ETD: ${departureResult(flight, true)}")
-        appendLine("Recorded Timings")
+        groundReport(flight).forEach { (k,v) -> appendLine("$k: $v") }
+            appendLine("Recorded Timings")
  
             visibleNames.forEach { name ->
                 val time = displayTime(flight.timings[name])
@@ -1386,6 +1379,7 @@ fun RampDutyApp() {
             infoRow("Task Start", displayTime(taskStartPdf), "Task End", displayTime(taskEndPdf))
             infoRow("Total Task Duration", formatDuration(secondsBetween(taskStartPdf, taskEndPdf)), "", "")
  
+            groundReport(flight).forEach { (k,v) -> performanceRow(k,v) }
             sectionTitle("RECORDED TIMINGS")
             val visibleNames = namesForTask(flight.taskType)
  
@@ -1708,6 +1702,7 @@ fun RampDutyApp() {
                 line("A/C Regi / Type", "${f.registration} / ${f.aircraft}")
                 line("Stand", f.stand)
                 line("STA / STD", "${f.sta.ifBlank { "—" }} / ${f.std.ifBlank { "—" }}")
+                groundReport(f).forEach { (k,v) -> line(k,v) }
                 if (f.taskType.endsWith("DEPARTURE") || f.taskType.endsWith("TURNAROUND")) line("Off-block vs STD", departureResult(f))
                 if (f.etd.isNotBlank()) { line("Revised ETD ${f.etdDate}", f.etd); line("Off-block vs ETD", departureResult(f, true)) }
                 line("Task Start / End", "${displayTime(getTime(f.timings, "Task Start", "Task Started"))} / ${displayTime(getTime(f.timings, "Task End"))}")
@@ -1753,6 +1748,8 @@ fun RampDutyApp() {
     }
  
     fun prepareEdit(flight: SavedFlight) {
+        persistDraft()
+        draftId = ""
         selectedFlight = flight
         selectedTaskType = flight.taskType
         flightNo = flight.flightNo
@@ -1761,6 +1758,7 @@ fun RampDutyApp() {
         std = flight.std
         etd = flight.etd
         etdDate = flight.etdDate
+        eta = flight.eta; etaDate = flight.etaDate; mgt = flight.mgt; manualEtd = flight.manualEtd
         registration = flight.registration
         aircraft = flight.aircraft
         stand = flight.stand
@@ -1787,6 +1785,26 @@ fun RampDutyApp() {
         page = AppPage.EDIT_SAVED_FLIGHT
     }
  
+    @Composable
+    fun LiveControls() {
+        val times = stamps.associate { it.name to (it.time ?: "") }
+        val depDate = if (selectedTaskType.endsWith("TURNAROUND")) departureDate else flightDate
+        if (!selectedTaskType.endsWith("DEPARTURE")) {
+            OutlinedTextField(eta, { eta = it }, label = { Text("ETA (HH:mm)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedButton(onClick = { showFlightDatePicker(etaDate.ifBlank { flightDate }) { etaDate = it } }) { Text("ETA date: ${etaDate.ifBlank { flightDate }}") }
+        }
+        if (selectedTaskType.endsWith("TURNAROUND")) {
+            OutlinedTextField(mgt, { if (it.all(Char::isDigit) && it.length <= 4) mgt = it }, label = { Text("Minimum Ground Time (minutes)") }, modifier = Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically) { Switch(manualEtd, { manualEtd = it }); Text(if (manualEtd) "Manual ETD" else "Automatic ETD") }
+        }
+        if (!selectedTaskType.endsWith("ARRIVAL") && (!selectedTaskType.endsWith("TURNAROUND") || manualEtd)) {
+            OutlinedTextField(etd, { etd = it }, label = { Text("Revised ETD (HH:mm)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedButton(onClick = { showFlightDatePicker(etdDate.ifBlank { depDate }) { etdDate = it } }) { Text("ETD date: ${etdDate.ifBlank { depDate }}") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) { Switch(alerts, { alerts = it }); Text("D-15 / D-5 haptic alerts") }
+        LiveSummary(selectedTaskType, sta, std, flightDate, depDate, eta, etaDate, etd, etdDate, mgt, manualEtd, times, alerts)
+    }
+
     fun checkMissingAndSave(isUpdate: Boolean) {
         val missing = stamps
             .filter { it.name != "D-15 Baggage Received" && it.time.isNullOrBlank() }
@@ -2010,23 +2028,32 @@ fun RampDutyApp() {
                             }
  
                             item {
-                                val drafts = remember(draftRefresh, page) { draftPrefs.all.values.mapNotNull { runCatching { JSONObject(it as String) }.getOrNull() } }
-                                Text("Live Flight Dashboard (${drafts.size})", fontWeight = FontWeight.Bold)
+                                val drafts = remember(draftRefresh, page) { draftPrefs.all.values.mapNotNull { runCatching { JSONObject(it as String) }.getOrNull() }.filter { it.optString("flight").isNotBlank() } }
+                                val saved = remember(historyRefreshKey, page) { loadHistory().filter { it.flightNo.isNotBlank() && !validClock(it.timings["Task End"]) } }
+                                Text("Live Flight Dashboard (${drafts.size + saved.size})", fontWeight = FontWeight.Bold)
+                                BaggageKpiSettings()
+                                if (drafts.isEmpty() && saved.isEmpty()) Text("No Active Flights")
                                 drafts.forEach { obj ->
                                     key(obj.optString("id")) {
                                         val type = obj.optString("type")
-                                        val date = if (type.endsWith("TURNAROUND")) obj.optString("departureDate") else obj.optString("date")
                                         val times = obj.optJSONArray("stamps") ?: JSONArray()
-                                        val completed = (0 until times.length()).any { i -> times.optJSONObject(i)?.let { it.optString("name") == "Off Block" && Regex("[0-9]{2}:[0-9]{2}").matches(it.optString("time")) } == true }
-                                        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                        val map = (0 until times.length()).mapNotNull { times.optJSONObject(it) }.associate { it.optString("name") to it.optString("time") }
+                                        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { resumeDraft(obj) }) {
                                             Column(Modifier.padding(12.dp)) {
-                                                Text("${obj.optString("flight").ifBlank { "New flight" }} ${obj.optString("departure")} • Stand ${obj.optString("stand")}", fontWeight = FontWeight.Bold)
-                                                Text("$type • ${if (completed) "Off block recorded" else if (times.length() == 0) "Setup" else "In progress"}")
-                                                if (!type.endsWith("ARRIVAL")) {
-                                                    DepartureCountdownCard(obj.optString("std"), date, completed)
-                                                    if (obj.optString("etd").isNotBlank()) DepartureCountdownCard(obj.optString("etd"), obj.optString("etdDate").ifBlank { date }, completed, "ETD")
-                                                }
+                                                Text("${obj.optString("flight")} ${obj.optString("departure")} • Stand ${obj.optString("stand")}", fontWeight = FontWeight.Bold)
+                                                LiveSummary(type, obj.optString("sta"), obj.optString("std"), obj.optString("date"), if (type.endsWith("TURNAROUND")) obj.optString("departureDate") else obj.optString("date"), obj.optString("eta"), obj.optString("etaDate"), obj.optString("etd"), obj.optString("etdDate"), obj.optString("mgt"), obj.optBoolean("manualEtd", obj.optString("etd").isNotBlank()), map)
                                                 OutlinedButton(onClick = { resumeDraft(obj) }, modifier = Modifier.fillMaxWidth()) { Text("OPEN FLIGHT") }
+                                            }
+                                        }
+                                    }
+                                }
+                                saved.forEach { f ->
+                                    key("saved-${f.storageIndex}") {
+                                        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { prepareEdit(f) }) {
+                                            Column(Modifier.padding(12.dp)) {
+                                                Text("${f.flightNo} ${f.departureFlightNo} • Stand ${f.stand}", fontWeight = FontWeight.Bold)
+                                                SavedLiveSummary(f)
+                                                OutlinedButton(onClick = { prepareEdit(f) }, modifier = Modifier.fillMaxWidth()) { Text("OPEN FLIGHT") }
                                             }
                                         }
                                     }
@@ -2163,21 +2190,7 @@ fun RampDutyApp() {
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(9.dp)
                             ) {
-                            if (selectedTaskType in setOf("DEPARTURE", "TURNAROUND", "FREIGHTER_DEPARTURE", "FREIGHTER_TURNAROUND")) {
-                                item(key = "std-countdown") {
-                                    OutlinedTextField(value = etd, onValueChange = { etd = it }, label = { Text("Revised ETD (HH:mm)") }, modifier = Modifier.fillMaxWidth())
-                                    OutlinedButton(onClick = { showFlightDatePicker(etdDate.ifBlank { if (selectedTaskType.endsWith("TURNAROUND")) departureDate else flightDate }) { etdDate = it } }) { Text("ETD date: ${etdDate.ifBlank { if (selectedTaskType.endsWith("TURNAROUND")) departureDate else flightDate }}") }
-                                    Row(verticalAlignment = Alignment.CenterVertically) { Switch(checked = alerts, onCheckedChange = { alerts = it }); Text("D-15 / D-5 haptic alerts (screen open)") }
-                                    DepartureCountdownCard(
-                                        alerts = alerts,
-                                        std = std,
-                                        date = if (selectedTaskType.endsWith("TURNAROUND")) departureDate else flightDate,
-                                        completed = stamps.any { it.name in setOf("Off Block", "Chocks Off") && !it.time.isNullOrBlank() && it.time != "N/A" }
-                                    )
-                                    if (etd.isNotBlank()) DepartureCountdownCard(std = etd, date = etdDate.ifBlank { if (selectedTaskType.endsWith("TURNAROUND")) departureDate else flightDate }, completed = stamps.any { it.name in setOf("Off Block", "Chocks Off") && !it.time.isNullOrBlank() && it.time != "N/A" }, label = "ETD")
-                                    Text(when { stamps.any { it.name in setOf("Off Block", "Chocks Off") && !it.time.isNullOrBlank() && it.time != "N/A" } -> "Status: Off-block recorded"; stamps.any { it.name in setOf("Last Bag Loaded", "Loading End") && !it.time.isNullOrBlank() } -> "Status: Loading recorded complete"; stamps.any { !it.time.isNullOrBlank() } -> "Status: In progress"; else -> "Status: Not started" })
-                                }
-                            }
+                            item(key = "live-controls") { LiveControls() }
                             items(
                                 displayRowsForTask(selectedTaskType),
                                 key = { "active-${it.left}-${it.right ?: ""}" }
@@ -2265,7 +2278,7 @@ fun RampDutyApp() {
                                 }
  
                                 item {
-                                    if (!selectedTaskType.endsWith("ARRIVAL")) {
+                                    if (selectedTaskType.isNotBlank()) {
                                         DelayRemarksPanel { reason, minutes, detail ->
                                             val line = "Delay: $reason | ${minutes.ifBlank { "Not recorded" }} min | $detail"
                                             notes = listOf(notes, line).filter { it.isNotBlank() }.joinToString("\n")
@@ -2457,6 +2470,7 @@ fun RampDutyApp() {
                                 ) {
                                     item {
                                         FlightInfoCard(flight)
+                                        SavedLiveSummary(flight)
                                         Button(
                                             onClick = {
                                                 prepareEdit(flight)
@@ -2770,6 +2784,7 @@ fun RampDutyApp() {
                             ) {
                                 item {
                                     TaskBadge(selectedTaskType)
+                                    LiveControls()
                                 }
  
                                 item {
@@ -2872,7 +2887,7 @@ fun RampDutyApp() {
                                 }
  
                                 item {
-                                    if (!selectedTaskType.endsWith("ARRIVAL")) {
+                                    if (selectedTaskType.isNotBlank()) {
                                         DelayRemarksPanel { reason, minutes, detail ->
                                             val line = "Delay: $reason | ${minutes.ifBlank { "Not recorded" }} min | $detail"
                                             notes = listOf(notes, line).filter { it.isNotBlank() }.joinToString("\n")
@@ -4130,9 +4145,8 @@ private fun DepartureCountdownCard(std: String, date: String, completed: Boolean
     val color = when {
         completed -> Color(0xFF087A2F)
         target == null -> Color.DarkGray
-        remaining <= 300000L -> Color(0xFFB91C1C)
+        remaining <= 0L -> Color(0xFFB91C1C)
         remaining <= 900000L -> Color(0xFFB45309)
-        remaining <= 1800000L -> Color(0xFF806000)
         else -> Color(0xFF087A2F)
     }
     val seconds = if (remaining > 0) (remaining + 999) / 1000 else -remaining / 1000
@@ -4141,16 +4155,16 @@ private fun DepartureCountdownCard(std: String, date: String, completed: Boolean
         Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("$label • $date • $std (UAE)", color = color, fontWeight = FontWeight.SemiBold)
             Text(when {
-                completed -> "COUNTDOWN STOPPED"
+                completed -> if (label in setOf("STA", "ETA")) "ARRIVED" else "DEPARTED"
                 target == null -> "Enter valid $label (HH:mm)"
-                remaining < 0 -> "$label EXCEEDED"
+                remaining < 0 -> "OVERDUE • $label"
                 else -> "TIME REMAINING TO $label"
             }, color = color, style = MaterialTheme.typography.labelLarge)
             if (!completed && target != null) {
                 Text(clock, color = color, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.headlineLarge)
                 Text("Hours : Minutes : Seconds", color = color)
             }
-            if (!completed && target != null) {
+            if (!completed && target != null && label !in setOf("STA", "ETA")) {
                 val milestoneFormat = SimpleDateFormat("dd/MM HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("Asia/Dubai") }
                 Text(listOf(60, 45, 30, 15, 10, 5).joinToString("   •   ") { "D-$it ${milestoneFormat.format(Date(target - it * 60000L))}" }, style = MaterialTheme.typography.bodySmall)
                 Text("Schedule reference only • Follow SOP", style = MaterialTheme.typography.labelSmall)
@@ -4170,7 +4184,7 @@ private fun DelayRemarksPanel(onAdd: (String, String, String) -> Unit) {
         Box {
             OutlinedButton(onClick = { expanded = true }) { Text(reason.ifBlank { "Select delay reason" }) }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                listOf("Late Baggage", "Late Cargo", "Late LIR/NOTOC", "Equipment Breakdown", "Manpower Shortage", "Aircraft Technical Issue", "Other").forEach { r ->
+                listOf("Trolley Shortage", "Late Hold Opening", "Baggage System Issue", "Late Baggage", "Late Cargo", "Late LIR/NOTOC", "Equipment Breakdown", "Manpower Shortage", "Aircraft Technical Issue", "Other").forEach { r ->
                     DropdownMenuItem(text = { Text(r) }, onClick = { reason = r; expanded = false })
                 }
             }
@@ -4178,6 +4192,104 @@ private fun DelayRemarksPanel(onAdd: (String, String, String) -> Unit) {
         OutlinedTextField(value = minutes, onValueChange = { minutes = it.filter(Char::isDigit).take(4) }, label = { Text("Delay minutes (optional)") }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(value = detail, onValueChange = { detail = it }, label = { Text("Additional remarks") }, modifier = Modifier.fillMaxWidth())
         OutlinedButton(enabled = reason.isNotBlank(), onClick = { onAdd(reason, minutes, detail); reason = ""; minutes = ""; detail = "" }) { Text("ADD TO NOTES") }
+    }
+}
+
+private fun validClock(t: String?): Boolean = t != null && Regex("(?:[01][0-9]|2[0-3]):[0-5][0-9]").matches(t)
+private fun uaeFormat(ms: Long, pattern: String): String = SimpleDateFormat(pattern, Locale.US).apply { timeZone = TimeZone.getTimeZone("Asia/Dubai") }.format(Date(ms))
+private fun eventNear(date: String, clock: String?, reference: Long?): Long? {
+    val base = departureTargetMillis(date, clock ?: "") ?: return null
+    return if (reference == null) base else listOf(base - 86400000L, base, base + 86400000L).minByOrNull { kotlin.math.abs(it - reference) }
+}
+private fun effectiveDeparture(type: String, std: String, depDate: String, sta: String, arrDate: String, eta: String, etaDate: String, mgt: String, manual: Boolean, etd: String, etdDate: String, times: Map<String,String>): Long? {
+    val scheduled = departureTargetMillis(depDate, std)
+    if (manual || !type.endsWith("TURNAROUND")) return departureTargetMillis(etdDate.ifBlank { depDate }, etd) ?: scheduled
+    val minimum = mgt.toLongOrNull()?.takeIf { it > 0 } ?: return scheduled
+    val expected = departureTargetMillis(etaDate.ifBlank { arrDate }, eta) ?: departureTargetMillis(arrDate, sta)
+    val arrival = eventNear(arrDate, times["On Block"], expected) ?: expected ?: return scheduled
+    val earliest = arrival + minimum * 60000L
+    return maxOf(scheduled ?: earliest, earliest)
+}
+private fun groundReport(f: SavedFlight): List<Pair<String,String>> {
+    val result = mutableListOf<Pair<String,String>>()
+    if (f.eta.isNotBlank()) result.add("ETA" to "${f.etaDate.ifBlank { f.flightDate }} ${f.eta}")
+    if (!f.taskType.endsWith("TURNAROUND")) return result
+    val sta = departureTargetMillis(f.flightDate, f.sta)
+    val std = departureTargetMillis(f.departureDate, f.std)
+    val on = eventNear(f.flightDate, f.timings["On Block"], departureTargetMillis(f.etaDate.ifBlank { f.flightDate }, f.eta) ?: sta)
+    val off = eventNear(f.departureDate, f.timings["Off Block"], departureTargetMillis(f.etdDate.ifBlank { f.departureDate }, f.etd) ?: std)
+    val target = effectiveDeparture(f.taskType,f.std,f.departureDate,f.sta,f.flightDate,f.eta,f.etaDate,f.mgt,f.manualEtd,f.etd,f.etdDate,f.timings)
+    result.add("Minimum ground time" to (f.mgt.toLongOrNull()?.let { "$it min" } ?: "Not set"))
+    if (sta != null && std != null && std >= sta) result.add("Planned ground time" to "${(std-sta)/60000} min")
+    if (on != null && target != null && target >= on) result.add("Estimated ground time" to "${(target-on)/60000} min")
+    if (on != null && off != null && off >= on) result.add("Actual ground time" to "${(off-on)/60000} min")
+    if (std != null && target != null) result.add("Expected departure delay" to "${maxOf(0L,(target-std)/60000)} min")
+    return result
+}
+@Composable
+private fun SavedLiveSummary(f: SavedFlight) {
+    LiveSummary(f.taskType,f.sta,f.std,f.flightDate,f.departureDate,f.eta,f.etaDate,f.etd,f.etdDate,f.mgt,f.manualEtd,f.timings)
+}
+@Composable
+private fun LiveSummary(type: String, sta: String, std: String, arrDate: String, depDate: String, eta: String, etaDate: String, etd: String, etdDate: String, mgt: String, manual: Boolean, times: Map<String,String>, alerts: Boolean = false) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("ramp_kpi", 0) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while(true) { now = System.currentTimeMillis(); delay(1000) } }
+    val ended = validClock(times["Task End"])
+    val departed = validClock(times["Off Block"])
+    val arrived = validClock(times["On Block"])
+    val bagKeys = listOf("BY First Bag", "BY Last Bag", "BT First Bag", "BT Last Bag")
+    val bagsDone = bagKeys.all { validClock(times[it]) || times[it] == "N/A" }
+    Text("$type • " + when { ended -> "Task Completed"; departed -> "Departed"; validClock(times["Ldng Strtd"]) || validClock(times["Loading Start"]) -> "Loading in progress"; arrived && bagsDone -> "Baggage delivered"; validClock(times["Hold Open"]) -> "Offloading / handling"; arrived -> "On Block"; type.endsWith("DEPARTURE") -> "Departure handling"; else -> "Awaiting arrival" })
+    val arrivalTarget = departureTargetMillis(etaDate.ifBlank { arrDate }, eta) ?: departureTargetMillis(arrDate, sta)
+    if (!type.endsWith("DEPARTURE") && !ended) DepartureCountdownCard(arrivalTarget?.let { uaeFormat(it,"HH:mm") } ?: sta, arrivalTarget?.let { uaeFormat(it,"dd/MM/yyyy") } ?: arrDate, arrived, if (validClock(eta)) "ETA" else "STA")
+    val target = effectiveDeparture(type,std,depDate,sta,arrDate,eta,etaDate,mgt,manual,etd,etdDate,times)
+    if (!type.endsWith("ARRIVAL")) {
+        Text("STD: $std • ETD: ${target?.let { uaeFormat(it,"dd/MM HH:mm") } ?: "—"}")
+        DepartureCountdownCard(target?.let { uaeFormat(it,"HH:mm") } ?: std,target?.let { uaeFormat(it,"dd/MM/yyyy") } ?: depDate,departed,if (target != departureTargetMillis(depDate,std)) "ETD" else "STD",alerts)
+    }
+    val on = eventNear(arrDate,times["On Block"],arrivalTarget)
+    if (type.endsWith("TURNAROUND")) {
+        val scheduled = departureTargetMillis(depDate,std)
+        val plannedArrival = departureTargetMillis(arrDate,sta)
+        if (scheduled != null && plannedArrival != null && scheduled >= plannedArrival) Text("Planned ground time: ${(scheduled-plannedArrival)/60000} min")
+        Text("Minimum ground time: ${mgt.ifBlank { "Not set" }} min")
+        if (scheduled != null && target != null) Text("Expected departure delay: ${maxOf(0L,(target-scheduled)/60000)} min")
+        if (on != null) {
+            val off = eventNear(depDate,times["Off Block"],target)
+            if (target != null && target >= on) Text("Estimated ground time: ${(target-on)/60000} min")
+            if (off != null && off >= on) Text("Actual ground time: ${(off-on)/60000} min")
+            else if (!ended) Text("Live ground time: ${maxOf(0L,(now-on)/60000)} min")
+        }
+    }
+    if (type == "ARRIVAL" || type == "TURNAROUND") {
+        val chocks = eventNear(arrDate,times["Chocks On"],on ?: arrivalTarget)
+        if (chocks != null) {
+            bagKeys.forEach { key ->
+                val stamp = times[key]
+                val event = eventNear(arrDate,stamp,chocks)
+                val elapsed = if (event != null) (event-chocks)/60000 else (now-chocks)/60000
+                val limit = prefs.getString(key, "")?.toLongOrNull()?.takeIf { it > 0 }
+                val label = when { stamp == "N/A" -> "N/A"; elapsed < 0 -> "Check timing"; event != null -> "$elapsed min • Delivered"; ended -> "Not recorded"; else -> "$elapsed min • Pending" }
+                val color = when { stamp == "N/A" || limit == null || elapsed < 0 || (ended && event == null) -> Color.DarkGray; elapsed > limit -> Color(0xFFB91C1C); event == null && elapsed >= limit-5 -> Color(0xFFB45309); else -> Color(0xFF087A2F) }
+                Text("$key: $label",color=color)
+            }
+        }
+    }
+}
+@Composable
+private fun BaggageKpiSettings() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("ramp_kpi",0) }
+    var open by remember { mutableStateOf(false) }
+    OutlinedButton(onClick = { open = !open }) { Text("Baggage KPI Settings") }
+    if (open) {
+        Text("Enter approved KPI limits in minutes. Blank = no KPI threshold.")
+        listOf("BY First Bag", "BY Last Bag", "BT First Bag", "BT Last Bag").forEach { key ->
+            var value by remember(key) { mutableStateOf(prefs.getString(key, "") ?: "") }
+            OutlinedTextField(value,{ if(it.all(Char::isDigit) && it.length <= 4) { value=it; prefs.edit().putString(key,it).apply() } },label={Text(key)},modifier=Modifier.fillMaxWidth())
+        }
     }
 }
 
