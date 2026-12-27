@@ -607,15 +607,29 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
         return if (parts.size >= 2) "${parts[0]}:${parts[1]}" else value
     }
  
+    fun syncTripStamps() {
+        val chocks = stamps.firstOrNull { it.name == "Chocks On" }?.time
+        for (kind in listOf("BY", "BT")) {
+            if (!bagCounts.containsKey("trip_$kind")) continue
+            val trips = readTrips(bagCounts, kind).sortedBy { tripElapsed(chocks, it.time) ?: clockMinutes(it.time) ?: Int.MAX_VALUE }
+            for ((label, time) in listOf("First" to trips.firstOrNull()?.time, "Last" to trips.lastOrNull()?.time)) {
+                val index = stamps.indexOfFirst { it.name == "$kind $label Bag" }
+                if (index >= 0) stamps[index] = stamps[index].copy(time = time)
+            }
+        }
+    }
+
     fun record(index: Int) {
         if (stamps[index].time == null) {
             stamps[index] = stamps[index].copy(time = currentTime())
+            syncTripStamps()
             persistDraft()
         }
     }
  
     fun resetStamp(index: Int) {
         stamps[index] = stamps[index].copy(time = null)
+        syncTripStamps()
         persistDraft()
     }
  
@@ -636,6 +650,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
             { _, hour, minute ->
                 val newTime = String.format(Locale.getDefault(), "%02d:%02d", hour, minute)
                 stamps[index] = stamps[index].copy(time = newTime)
+                syncTripStamps()
                 persistDraft()
             },
             calendar.get(Calendar.HOUR_OF_DAY),
@@ -644,6 +659,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
         ).apply {
             setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "N/A") { _, _ ->
                 stamps[index] = stamps[index].copy(time = "N/A")
+                syncTripStamps()
                 persistDraft()
             }
         }.show()
@@ -1070,7 +1086,8 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
  
         if (flight.taskType == "ARRIVAL" || flight.taskType == "TURNAROUND") {
                 appendLine()
-                appendLine("Baggage Delivery Performance (from Chocks On)")
+                appendLine("Baggage Bay Departure Performance (from Chocks On)")
+                tripReport(flight).forEach { (k,v) -> appendLine("$k: $v") }
                 appendLine(
                     "Local (BY) First Bag: ${
                         formatDuration(secondsBetween(chocksOn, byFirst))
@@ -1477,7 +1494,8 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                 )
  
                 y += 4f
-                sectionTitle("BAGGAGE DELIVERY PERFORMANCE • FROM CHOCKS ON")
+                sectionTitle("BAGGAGE BAY DEPARTURE • FROM CHOCKS ON")
+                tripReport(flight).forEach { (k,v) -> performanceRow(k,v) }
  
                 performanceRow(
                     "Local (BY) • First Bag",
@@ -1751,6 +1769,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                 line("Stand", f.stand)
                 line("STA / STD", "${f.sta.ifBlank { "—" }} / ${f.std.ifBlank { "—" }}")
                 groundReport(f).forEach { (k,v) -> line(k,v) }
+                tripReport(f).forEach { (k,v) -> line(k,v) }
                 if (f.taskType.endsWith("DEPARTURE") || f.taskType.endsWith("TURNAROUND")) line("Off-block vs STD", departureResult(f))
                 if (f.etd.isNotBlank()) { line("Revised ETD ${f.etdDate}", f.etd); line("Off-block vs ETD", departureResult(f, true)) }
                 line("Task Start / End", "${displayTime(getTime(f.timings, "Task Start", "Task Started"))} / ${displayTime(getTime(f.timings, "Task End"))}")
@@ -2254,7 +2273,15 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                                     stamps.indexOfFirst { it.name == rightName }
                                 } ?: -1
  
-                                if (row.left == "D-15 Baggage Received") {
+                                if (row.left == "BY First Bag" || row.left == "BT First Bag") {
+                                    val kind = row.left.substringBefore(" ")
+                                    BaggageTripCard(kind, readTrips(bagCounts, kind), stamps.firstOrNull { it.name == "Chocks On" }?.time,
+                                        onChange = { trips ->
+                                            bagCounts["trip_$kind"] = encodeTrips(trips)
+                                            syncTripStamps()
+                                            persistDraft()
+                                        })
+                                } else if (row.left == "D-15 Baggage Received") {
                                     D15BagsCard(
                                         entries = d15Entries,
                                         onAdd = { d15Entries.add(D15Entry("", currentTime())) },
@@ -2561,6 +2588,9 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                                         )
                                     }
  
+                            if (flight.taskType == "ARRIVAL" || flight.taskType == "TURNAROUND") {
+                                item { Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { tripReport(flight).forEach { (k,v) -> Text("$k: $v") } } } }
+                            }
                             if (flight.taskType == "DEPARTURE" || flight.taskType == "TURNAROUND") {
                                 item { SavedD15Card(flight.d15Entries) }
                                 item { SavedOffloadCard(flight.offloadEntries) }
@@ -2904,7 +2934,15 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                                     val leftIndex = stamps.indexOfFirst { it.name == row.left }
                                     val rightIndex = row.right?.let { rightName -> stamps.indexOfFirst { it.name == rightName } } ?: -1
  
-                                    if (row.left == "D-15 Baggage Received") {
+                                    if (row.left == "BY First Bag" || row.left == "BT First Bag") {
+                                    val kind = row.left.substringBefore(" ")
+                                    BaggageTripCard(kind, readTrips(bagCounts, kind), stamps.firstOrNull { it.name == "Chocks On" }?.time,
+                                        onChange = { trips ->
+                                            bagCounts["trip_$kind"] = encodeTrips(trips)
+                                            syncTripStamps()
+                                            persistDraft()
+                                        })
+                                } else if (row.left == "D-15 Baggage Received") {
                                         D15BagsCard(
                                             entries = d15Entries,
                                             onAdd = { d15Entries.add(D15Entry("", currentTime())) },
@@ -4295,7 +4333,7 @@ private fun LiveSummary(type: String, sta: String, std: String, arrDate: String,
     val arrived = validClock(times["On Block"])
     val bagKeys = listOf("BY First Bag", "BY Last Bag", "BT First Bag", "BT Last Bag")
     val bagsDone = bagKeys.all { validClock(times[it]) || times[it] == "N/A" }
-    Text("$type • " + when { ended -> "Task Completed"; departed -> "Departed"; validClock(times["Ldng Strtd"]) || validClock(times["Loading Start"]) -> "Loading in progress"; arrived && bagsDone -> "Baggage delivered"; validClock(times["Hold Open"]) -> "Offloading / handling"; arrived -> "On Block"; type.endsWith("DEPARTURE") -> "Departure handling"; else -> "Awaiting arrival" })
+    Text("$type • " + when { ended -> "Task Completed"; departed -> "Departed"; validClock(times["Ldng Strtd"]) || validClock(times["Loading Start"]) -> "Loading in progress"; arrived && bagsDone -> "Baggage trips recorded"; validClock(times["Hold Open"]) -> "Offloading / handling"; arrived -> "On Block"; type.endsWith("DEPARTURE") -> "Departure handling"; else -> "Awaiting arrival" })
     val arrivalTarget = departureTargetMillis(etaDate.ifBlank { arrDate }, eta) ?: departureTargetMillis(arrDate, sta)
     if (!type.endsWith("DEPARTURE") && !ended) DepartureCountdownCard(arrivalTarget?.let { uaeFormat(it,"HH:mm") } ?: sta, arrivalTarget?.let { uaeFormat(it,"dd/MM/yyyy") } ?: arrDate, arrived, if (validClock(eta)) "ETA" else "STA")
     val target = effectiveDeparture(type,std,depDate,sta,arrDate,eta,etaDate,mgt,manual,etd,etdDate,times)
@@ -4325,7 +4363,7 @@ private fun LiveSummary(type: String, sta: String, std: String, arrDate: String,
                 val event = eventNear(arrDate,stamp,chocks)
                 val elapsed = if (event != null) (event-chocks)/60000 else (now-chocks)/60000
                 val limit = prefs.getString(key, "")?.toLongOrNull()?.takeIf { it > 0 }
-                val label = when { stamp == "N/A" -> "N/A"; elapsed < 0 -> "Check timing"; event != null -> "$elapsed min • Delivered"; ended -> "Not recorded"; else -> "$elapsed min • Pending" }
+                val label = when { stamp == "N/A" -> "N/A"; elapsed < 0 -> "Check timing"; event != null -> "$elapsed min • Bay departure"; ended -> "Not recorded"; else -> "$elapsed min • Pending" }
                 val color = when { stamp == "N/A" || limit == null || elapsed < 0 || (ended && event == null) -> Color.DarkGray; elapsed > limit -> Color(0xFFB91C1C); event == null && elapsed >= limit-5 -> Color(0xFFB45309); else -> Color(0xFF087A2F) }
                 Text("$key: $label",color=color)
             }
@@ -4470,5 +4508,69 @@ private fun DepartureAlertSettings() {
             Row(verticalAlignment = Alignment.CenterVertically) { Switch(checked,{ checked = it; RampAlerts.set(c,n,it) }); Text("D-$n notification") }
         }
         Text("Allow notifications and precise alarms for timely alerts. Android battery restrictions may delay alerts.")
+    }
+}
+
+
+private data class BaggageTrip(val time: String, val trolley: Int = 0, val container: Int = 0)
+private fun clockMinutes(t: String?): Int? {
+    val p = t?.split(":") ?: return null
+    val h = p.getOrNull(0)?.toIntOrNull() ?: return null
+    val m = p.getOrNull(1)?.toIntOrNull() ?: return null
+    return if (p.size == 2 && h in 0..23 && m in 0..59) h * 60 + m else null
+}
+private fun tripElapsed(chocks: String?, time: String): Int? {
+    val a = clockMinutes(chocks) ?: return null
+    val b = clockMinutes(time) ?: return null
+    return (b - a + 1440) % 1440
+}
+private fun readTrips(counts: Map<String,String>, kind: String): List<BaggageTrip> = runCatching {
+    val a = JSONArray(counts["trip_$kind"] ?: "[]")
+    (0 until a.length()).map { i -> a.getJSONObject(i).let { BaggageTrip(it.getString("time"), it.optInt("trolley"), it.optInt("container")) } }
+}.getOrDefault(emptyList())
+private fun encodeTrips(trips: List<BaggageTrip>): String = JSONArray().apply {
+    trips.forEach { put(JSONObject().put("time",it.time).put("trolley",it.trolley).put("container",it.container)) }
+}.toString()
+private fun tripReport(f: SavedFlight): List<Pair<String,String>> = buildList {
+    if (f.taskType == "ARRIVAL" || f.taskType == "TURNAROUND") {
+        for (kind in listOf("BY","BT")) {
+            val trips = readTrips(f.bagCounts,kind)
+            val chocks = f.timings["Chocks On"]
+            trips.forEachIndexed { i,t -> add("$kind Trip ${i+1} • ${t.time} • ${tripElapsed(chocks,t.time)?.let { "$it min" } ?: "—"}" to "T:${t.trolley} C:${t.container}") }
+            if (f.bagCounts.containsKey("trip_$kind")) {
+                add("$kind Total trips" to trips.size.toString())
+                add("$kind Total trolleys / containers" to "${trips.sumOf { it.trolley }} / ${trips.sumOf { it.container }}")
+                val durations = trips.mapNotNull { tripElapsed(chocks,it.time) }
+                add("$kind First / latest trip (min)" to "${durations.minOrNull() ?: "—"} / ${durations.maxOrNull() ?: "—"}")
+            }
+        }
+    }
+}
+@Composable
+private fun BaggageTripCard(kind: String, trips: List<BaggageTrip>, chocks: String?, onChange: (List<BaggageTrip>) -> Unit) {
+    val context = LocalContext.current
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("$kind Baggage Delivery", fontWeight = FontWeight.Bold, color = Navy)
+            Text("Aircraft bay departure time")
+            trips.forEachIndexed { index, trip ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Trip ${index+1} • ${tripElapsed(chocks,trip.time)?.let { "$it min" } ?: "—"}", Modifier.weight(1f))
+                    TextButton(onClick = {
+                        val m = clockMinutes(trip.time) ?: 0
+                        TimePickerDialog(context, { _, h, min -> onChange(trips.mapIndexed { i,t -> if(i == index) t.copy(time = String.format(Locale.US,"%02d:%02d",h,min)) else t }) },m/60,m%60,true).show()
+                    }) { Text(trip.time) }
+                    TextButton(onClick = { onChange(trips.filterIndexed { i,_ -> i != index }) }) { Text("Delete") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(trip.trolley.toString(), { v -> if(v.isEmpty() || v.toIntOrNull()?.let { it in 0..999 } == true) onChange(trips.mapIndexed { i,t -> if(i==index) t.copy(trolley=v.toIntOrNull() ?: 0) else t }) }, label={Text("Trolleys")}, singleLine=true, modifier=Modifier.weight(1f))
+                    OutlinedTextField(trip.container.toString(), { v -> if(v.isEmpty() || v.toIntOrNull()?.let { it in 0..999 } == true) onChange(trips.mapIndexed { i,t -> if(i==index) t.copy(container=v.toIntOrNull() ?: 0) else t }) }, label={Text("Containers")}, singleLine=true, modifier=Modifier.weight(1f))
+                }
+            }
+            OutlinedButton(onClick={onChange(trips + BaggageTrip(uaeFormat(System.currentTimeMillis(),"HH:mm")))}) { Text("+ Add $kind Trip") }
+            val d = trips.mapNotNull { tripElapsed(chocks,it.time) }
+            Text("First: ${d.minOrNull()?.let { "$it min" } ?: "—"}  |  Last recorded: ${d.maxOrNull()?.let { "$it min" } ?: "—"}")
+            Text("Trips: ${trips.size} • Trolleys: ${trips.sumOf { it.trolley }} • Containers: ${trips.sumOf { it.container }}")
+        }
     }
 }
