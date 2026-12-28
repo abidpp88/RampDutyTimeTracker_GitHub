@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.rampdutytimetracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "3.0-beta1"
     }
 compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
