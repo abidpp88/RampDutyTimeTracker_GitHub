@@ -2314,7 +2314,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                             item { Text("Operational settings", fontWeight = FontWeight.Bold) }
                             item { DepartureAlertSettings() }
                             item { BaggageKpiSettings() }
-                            item { Text("About Ramp360", fontWeight = FontWeight.Bold); Text("Version 3.0 • Release candidate"); Text("Developed by Abid Peediyakkal") }
+                            item { Text("About Ramp360", fontWeight = FontWeight.Bold); Text("Version 3.0 • Final Release"); Text("Developed by Abid Peediyakkal") }
                         }
                     }
                     AppPage.HOME -> {
@@ -3375,7 +3375,7 @@ fun RampSplashScreen() {
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "VERSION 3.0 • RC9",
+                text = "VERSION 3.0",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.60f)
             )
@@ -5302,4 +5302,5 @@ class RampBackupWorker(context: Context, params: androidx.work.WorkerParameters)
         } catch (e: Exception) { Result.retry() }
     }
 }
+
 
