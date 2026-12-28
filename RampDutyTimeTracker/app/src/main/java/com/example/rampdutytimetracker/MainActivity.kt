@@ -99,7 +99,9 @@ private enum class AppPage {
     HISTORY,
     HISTORY_DETAILS,
     EDIT_SAVED_FLIGHT,
-    SHIFT_REPORT
+    SHIFT_REPORT,
+    TOOLS,
+    SETTINGS
 }
  
 private val Navy = Color(0xFF081C38)
@@ -131,6 +133,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
     val context = LocalContext.current
+    val uiPrefs = remember { context.getSharedPreferences("ramp_ui_v21", 0) }
+    var appearance by remember { mutableStateOf(uiPrefs.getString("appearance", "Light") ?: "Light") }
+    var accent by remember { mutableStateOf(uiPrefs.getString("accent", "Blue") ?: "Blue") }
+    var textScale by remember { mutableStateOf(uiPrefs.getFloat("scale", 1f).coerceIn(0.9f, 1.2f)) }
  
     val arrivalNames = listOf(
         "Task Start",
@@ -1921,7 +1927,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
             AppPage.ACTIVE_FLIGHT -> { persistDraft(); page = AppPage.FLIGHT_SETUP }
             AppPage.FLIGHT_SETUP -> goHome()
             AppPage.HISTORY -> goHome()
-            AppPage.SHIFT_REPORT -> goHome()
+            AppPage.SHIFT_REPORT, AppPage.TOOLS, AppPage.SETTINGS -> goHome()
             AppPage.HOME -> Unit
         }
     }
@@ -2016,12 +2022,18 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                 Toast.makeText(context, if (ok && draftsOk) "Backup restored" else "Restore incomplete; retry backup", Toast.LENGTH_LONG).show()
             }) { Text("REPLACE & RESTORE") } }, dismissButton = { TextButton(onClick = { pendingBackup = null }) { Text("CANCEL") } })
     }
-    MaterialTheme {
+    val accentColor = when (accent) { "Teal" -> Color(0xFF00695C); "Purple" -> Color(0xFF6941A5); else -> RoyalBlue }
+    // Dark appearance is restricted to the new navigation and dashboard screens.
+    val darkDashboard = appearance == "Dark" && page in listOf(AppPage.HOME, AppPage.TOOLS, AppPage.SETTINGS)
+    val scheme = if (darkDashboard) darkColorScheme(primary = Color(0xFF9FC5FF)) else lightColorScheme(primary = if (appearance == "Sunlight") Color.Black else accentColor, background = Color.White, surface = Color.White)
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, density.fontScale * textScale)) {
+    MaterialTheme(colorScheme = scheme) {
         Scaffold(
-            containerColor = Color.White,
+            containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
                 NavigationBar(
-                    containerColor = Color.White,
+                    containerColor = MaterialTheme.colorScheme.surface,
                     tonalElevation = 8.dp
                 ) {
                     NavigationBarItem(
@@ -2048,10 +2060,12 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
  
                     NavigationBarItem(
                         selected = page == AppPage.SHIFT_REPORT,
-                        onClick = { page = AppPage.SHIFT_REPORT },
+                        onClick = { goHome(); page = AppPage.SHIFT_REPORT },
                         icon = { Text("▤") },
-                        label = { Text("Shift Report") }
+                        label = { Text("Reports") }
                     )
+                    NavigationBarItem(selected = page == AppPage.TOOLS, onClick = { goHome(); page = AppPage.TOOLS }, icon = { Text("⚙") }, label = { Text("Tools") })
+                    NavigationBarItem(selected = page == AppPage.SETTINGS, onClick = { goHome(); page = AppPage.SETTINGS }, icon = { Text("☰") }, label = { Text("Settings") })
                 }
             }
         ) { outerPadding ->
@@ -2061,23 +2075,40 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                     .padding(outerPadding)
             ) {
                 when (page) {
+                    AppPage.TOOLS -> {
+                        LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            item { Text("Tools", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
+                            item { OutlinedButton(onClick = { exportBackup.launch("Ramp360-backup.json") }, modifier = Modifier.fillMaxWidth()) { Text("Backup") } }
+                            item { OutlinedButton(onClick = { importBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, modifier = Modifier.fillMaxWidth()) { Text("Restore") } }
+                        }
+                    }
+                    AppPage.SETTINGS -> {
+                        LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            item { Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
+                            item { Text("Dashboard appearance"); listOf("Light", "Dark", "Sunlight").forEach { option -> FilterChip(selected = appearance == option, onClick = { appearance = option; uiPrefs.edit().putString("appearance", option).apply() }, label = { Text(option) }) }; Text("Dark applies to Home, Tools and Settings only.") }
+                            item { Text("Accent colour"); Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf("Blue", "Teal", "Purple").forEach { option -> FilterChip(selected = accent == option, onClick = { accent = option; uiPrefs.edit().putString("accent", option).apply() }, label = { Text(option) }) } } }
+                            item { Text("Font size: ${(textScale * 100).toInt()}%"); Slider(value = textScale, onValueChange = { textScale = it }, onValueChangeFinished = { uiPrefs.edit().putFloat("scale", textScale).apply() }, valueRange = 0.9f..1.2f, steps = 2) }
+                            item { DepartureAlertSettings() }
+                            item { BaggageKpiSettings() }
+                        }
+                    }
                     AppPage.HOME -> {
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(SoftBlue)
-                                .padding(horizontal = 20.dp),
+                                .background(if (darkDashboard) MaterialTheme.colorScheme.background else if (appearance == "Sunlight") Color.White else SoftBlue)
+                                .padding(horizontal = 14.dp),
                             contentPadding = PaddingValues(
-                                top = 28.dp,
-                                bottom = 28.dp
+                                top = 12.dp,
+                                bottom = 16.dp
                             ),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             item {
                                 var now by remember { mutableStateOf(System.currentTimeMillis()) }
                                 LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
-                                Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Navy, RoyalBlue)), RoundedCornerShape(22.dp)).padding(18.dp)) {
-                                    Text("Ramp360", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, color = Color.White)
+                                Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Navy, accentColor)), RoundedCornerShape(18.dp)).padding(12.dp)) {
+                                    Text("Ramp360", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = Color.White)
                                     Text("Smart Ramp Operations", color = Color.White)
                                     Text("Abid Peediyakkal", color = Color.White)
                                     Spacer(Modifier.height(8.dp))
@@ -2100,8 +2131,6 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                                 val drafts = remember(draftRefresh, page) { draftPrefs.all.values.mapNotNull { runCatching { JSONObject(it as String) }.getOrNull() }.filter { it.optString("flight").isNotBlank() && !RampAlerts.finalized(context, it.optString("id")) } }
                                 val saved = remember(historyRefreshKey, page) { loadHistory().filter { it.flightNo.isNotBlank() && !validClock(it.timings["Task End"]) } }
                                 Text("Live Flight Dashboard (${drafts.size + saved.size})", fontWeight = FontWeight.Bold)
-                                DepartureAlertSettings()
-                                BaggageKpiSettings()
                                 if (drafts.isEmpty() && saved.isEmpty()) Text("No Active Flights")
                                 drafts.forEach { obj ->
                                     key(obj.optString("id")) {
@@ -2111,6 +2140,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                                         Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { resumeDraft(obj) }) {
                                             Column(Modifier.padding(12.dp)) {
                                                 Text("${obj.optString("flight")} ${obj.optString("departure")} • Stand ${obj.optString("stand")}", fontWeight = FontWeight.Bold)
+                                                RampRecordProgress(namesForTask(type), map)
                                                 LiveSummary(type, obj.optString("sta"), obj.optString("std"), obj.optString("date"), if (type.endsWith("TURNAROUND")) obj.optString("departureDate") else obj.optString("date"), obj.optString("eta"), obj.optString("etaDate"), obj.optString("etd"), obj.optString("etdDate"), obj.optString("mgt"), obj.optBoolean("manualEtd", obj.optString("etd").isNotBlank()), map)
                                                 OutlinedButton(onClick = { resumeDraft(obj) }, modifier = Modifier.fillMaxWidth()) { Text("OPEN FLIGHT") }
                                             }
@@ -2122,16 +2152,14 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                                         Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { prepareEdit(f) }) {
                                             Column(Modifier.padding(12.dp)) {
                                                 Text("${f.flightNo} ${f.departureFlightNo} • Stand ${f.stand}", fontWeight = FontWeight.Bold)
+                                                RampRecordProgress(namesForTask(f.taskType), f.timings)
                                                 SavedLiveSummary(f)
                                                 OutlinedButton(onClick = { prepareEdit(f) }, modifier = Modifier.fillMaxWidth()) { Text("OPEN FLIGHT") }
                                             }
                                         }
                                     }
                                 }
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = { exportBackup.launch("Ramp360-backup.json") }, modifier = Modifier.weight(1f)) { Text("Backup") }
-                                    OutlinedButton(onClick = { importBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, modifier = Modifier.weight(1f)) { Text("Restore") }
-                                }
+
                             }
                         }
                     }
@@ -2988,9 +3016,19 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
             }
         }
     }
+    }
 }
- 
- 
+
+@Composable
+private fun RampRecordProgress(names: List<String>, times: Map<String, String>) {
+    val relevant = names.filter { it != "D-15 Baggage Received" }
+    val done = relevant.count { validClock(times[it]) || times[it] == "N/A" }
+    val progress = if (relevant.isEmpty()) 0f else done.toFloat() / relevant.size
+    Text("Recorded stamps: $done / ${relevant.size}", style = MaterialTheme.typography.labelMedium)
+    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+    Text("Recording progress only • Follow SOP", style = MaterialTheme.typography.labelSmall)
+}
+
 @Composable
 fun RampSplashScreen() {
     Box(
@@ -3037,7 +3075,7 @@ fun RampSplashScreen() {
                 style = MaterialTheme.typography.titleMedium,
                 color = Color.White.copy(alpha = 0.86f)
             )
-            Spacer(Modifier.height(70.dp))
+            Spacer(Modifier.height(36.dp))
             Text(
                 text = "Developed by",
                 color = Color.White.copy(alpha = 0.72f)
@@ -3056,7 +3094,7 @@ fun RampSplashScreen() {
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "VERSION 2.0",
+                text = "VERSION 2.1",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.60f)
             )
@@ -3552,9 +3590,9 @@ fun OperationCard(
         )
     }
  
-    Card(modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp).clickable { onClick() }, shape = RoundedCornerShape(18.dp)) {
-        Column(Modifier.fillMaxWidth().background(cardBrush).padding(12.dp)) {
-            Text(symbol, style = MaterialTheme.typography.headlineMedium, color = Color.White)
+    Card(modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp).clickable { onClick() }, shape = RoundedCornerShape(18.dp)) {
+        Column(Modifier.fillMaxWidth().background(cardBrush).padding(10.dp)) {
+            Text(symbol, style = MaterialTheme.typography.titleLarge, color = Color.White)
             Spacer(Modifier.height(5.dp))
             Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color.White)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color.White)
@@ -4151,17 +4189,18 @@ private fun DepartureCountdownCard(std: String, date: String, completed: Boolean
         }
     }
     val remaining = target?.minus(now) ?: 0L
+    val dark = MaterialTheme.colorScheme.background == darkColorScheme().background
     val color = when {
-        completed -> Color(0xFF087A2F)
-        target == null -> Color.DarkGray
-        remaining <= 0L -> Color(0xFFB91C1C)
-        remaining <= 900000L -> Color(0xFFB45309)
-        else -> Color(0xFF087A2F)
+        completed -> if (dark) Color(0xFF86EFAC) else Color(0xFF087A2F)
+        target == null -> MaterialTheme.colorScheme.onSurface
+        remaining <= 0L -> if (dark) Color(0xFFFCA5A5) else Color(0xFFB91C1C)
+        remaining <= 900000L -> if (dark) Color(0xFFFCD34D) else Color(0xFFB45309)
+        else -> if (dark) Color(0xFF86EFAC) else Color(0xFF087A2F)
     }
     val seconds = if (remaining > 0) (remaining + 999) / 1000 else -remaining / 1000
     val clock = String.format(Locale.US, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
     Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.10f))) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("$label • $date • $std (UAE)", color = color, fontWeight = FontWeight.SemiBold)
             Text(when {
                 completed -> if (label in setOf("STA", "ETA")) "ARRIVED" else "DEPARTED"
@@ -4510,3 +4549,4 @@ private fun BaggageTripCard(kind: String, trips: List<BaggageTrip>, chocks: Stri
         }
     }
 }
+
