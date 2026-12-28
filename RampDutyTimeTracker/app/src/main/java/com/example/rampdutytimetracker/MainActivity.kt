@@ -427,15 +427,17 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
     val draftPrefs = remember { context.getSharedPreferences("ramp_active_drafts_v2", 0) }
     var draftId by remember { mutableStateOf("") }
     var draftRefresh by remember { mutableIntStateOf(0) }
+    var lastBackup by remember { mutableStateOf(uiPrefs.getString("lastBackup", "Never") ?: "Never") }
     var pendingBackup by remember { mutableStateOf<JSONObject?>(null) }
     val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
             val ok = runCatching {
                 val history = context.getSharedPreferences("ramp_history", 0).getString("flights", "[]") ?: "[]"
                 val drafts = JSONObject().apply { draftPrefs.all.forEach { (k,v) -> if (v is String) put(k, JSONObject(v)) } }
-                val backup = JSONObject().put("format", "ramp-backup-v1").put("history", JSONArray(history)).put("drafts", drafts).put("tools", JSONArray(context.getSharedPreferences("ramp_tools_v22", 0).getString("records", "[]") ?: "[]"))
+                val backup = JSONObject().put("format", "ramp-backup-v1").put("history", JSONArray(history)).put("drafts", drafts).put("tools", JSONArray(context.getSharedPreferences("ramp_tools_v22", 0).getString("records", "[]") ?: "[]")).put("recovery", JSONArray(context.getSharedPreferences("ramp_recovery", 0).getString("records", "[]") ?: "[]"))
                 context.contentResolver.openOutputStream(uri)?.use { it.write(backup.toString().toByteArray(Charsets.UTF_8)) } ?: error("Cannot open file")
             }.isSuccess
+            if (ok) { lastBackup = uaeFormat(System.currentTimeMillis(), "dd/MM/yyyy HH:mm"); uiPrefs.edit().putString("lastBackup", lastBackup).apply() }
             Toast.makeText(context, if (ok) "Backup saved" else "Backup failed", Toast.LENGTH_LONG).show()
         }
     }
@@ -2061,10 +2063,11 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                 d.keys().forEach { k -> editor.putString(k, d.getJSONObject(k).toString()) }
                 val ok = context.getSharedPreferences("ramp_history", 0).edit().putString("flights", backup.getJSONArray("history").toString()).commit()
                 val draftsOk = editor.commit()
+                val recoveryOk = backup.optJSONArray("recovery")?.let { context.getSharedPreferences("ramp_recovery", 0).edit().putString("records", it.toString()).commit() } ?: true
                 val toolsOk = backup.optJSONArray("tools")?.let { context.getSharedPreferences("ramp_tools_v22", 0).edit().putString("records", it.toString()).commit() } ?: true
                 RampAlerts.sync(context)
                 resetForm(); selectedTaskType = ""; selectedFlight = null; draftRefresh++; historyRefreshKey++; pendingBackup = null
-                Toast.makeText(context, if (ok && draftsOk && toolsOk) "Backup restored" else "Restore incomplete; retry backup", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, if (ok && draftsOk && toolsOk && recoveryOk) "Backup restored" else "Restore incomplete; retry backup", Toast.LENGTH_LONG).show()
             }) { Text("REPLACE & RESTORE") } }, dismissButton = { TextButton(onClick = { pendingBackup = null }) { Text("CANCEL") } })
     }
     val accentColor = when (accent) { "Teal" -> Color(0xFF00695C); "Purple" -> Color(0xFF6941A5); else -> RoyalBlue }
@@ -2125,6 +2128,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                             item { Text("Tools", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
                             item { RampSmartTools() }
                             item { RampRecovery { historyRefreshKey++ } }
+                            item { Text("Backup & recovery", fontWeight = FontWeight.Bold); Text("Last successful export: $lastBackup") }
                             item { OutlinedButton(onClick = { exportBackup.launch("Ramp360-backup.json") }, modifier = Modifier.fillMaxWidth()) { Text("Backup") } }
                             item { OutlinedButton(onClick = { importBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, modifier = Modifier.fillMaxWidth()) { Text("Restore") } }
                         }
@@ -2157,10 +2161,10 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                                 var now by remember { mutableStateOf(System.currentTimeMillis()) }
                                 LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
                                 Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Navy, accentColor)), RoundedCornerShape(18.dp)).padding(12.dp)) {
-                                    Text("Ramp360", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { androidx.compose.foundation.Image(painter = androidx.compose.ui.res.painterResource(R.drawable.ramp360_icon), contentDescription = "Ramp360 logo", modifier = Modifier.size(44.dp)); Text("Ramp360", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White) }
                                     Text("Smart Ramp Operations", color = Color.White)
                                     Text("Abid Peediyakkal", color = Color.White)
-                                    Spacer(Modifier.height(8.dp))
+                                    Spacer(Modifier.height(2.dp))
                                     Text(uaeFormat(now, "HH:mm:ss") + "  UAE", color = Color.White, style = MaterialTheme.typography.titleLarge)
                                 }
                             }
@@ -2194,7 +2198,12 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                                                 Text("${obj.optString("flight")} ${obj.optString("departure")} • Stand ${obj.optString("stand")}", fontWeight = FontWeight.Bold)
                                                 RampRecordProgress(namesForTask(type), map)
                                                 LiveSummary(type, obj.optString("sta"), obj.optString("std"), obj.optString("date"), if (type.endsWith("TURNAROUND")) obj.optString("departureDate") else obj.optString("date"), obj.optString("eta"), obj.optString("etaDate"), obj.optString("etd"), obj.optString("etdDate"), obj.optString("mgt"), obj.optBoolean("manualEtd", obj.optString("etd").isNotBlank()), map)
-                                                OutlinedButton(onClick = { resumeDraft(obj) }, modifier = Modifier.fillMaxWidth()) { Text("OPEN FLIGHT") }
+                                                var cancelDraft by remember { mutableStateOf(false) }
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    OutlinedButton(onClick = { resumeDraft(obj) }, modifier = Modifier.weight(1f)) { Text("OPEN FLIGHT") }
+                                                    TextButton(onClick = { cancelDraft = true }) { Text("Cancel") }
+                                                }
+                                                if (cancelDraft) AlertDialog(onDismissRequest = { cancelDraft = false }, title = { Text("Cancel active flight?") }, text = { Text("This removes this unsaved draft and its alerts. Export a backup first if needed.") }, confirmButton = { TextButton(onClick = { if (draftPrefs.edit().remove(obj.optString("id")).commit()) { RampAlerts.sync(context); draftRefresh++ } else Toast.makeText(context, "Cancel failed", Toast.LENGTH_SHORT).show(); cancelDraft = false }) { Text("Remove draft") } }, dismissButton = { TextButton(onClick = { cancelDraft = false }) { Text("Keep flight") } })
                                             }
                                         }
                                     }
@@ -2240,11 +2249,13 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                             onTaskTypeChange = { selectedTaskType = it },
                             onBack = { goHome() },
                             onStart = {
+                                if ((sta.isNotBlank() && !validClock(sta)) || (std.isNotBlank() && !validClock(std))) { Toast.makeText(context, "Enter valid STA / STD (HH:mm)", Toast.LENGTH_LONG).show() } else {
                                 val duplicate = loadHistory().any { it.flightNo.equals(flightNo, true) && it.flightDate == flightDate && it.taskType == selectedTaskType } || draftPrefs.all.values.any { raw -> runCatching { val d = JSONObject(raw as String); d.optString("id") != draftId && d.optString("flight").equals(flightNo, true) && d.optString("date") == flightDate && d.optString("type") == selectedTaskType }.getOrDefault(false) }
                                 if (duplicate) duplicateWarning = true else {
                                     if (stamps.isEmpty()) initializeStampsForTask(selectedTaskType)
                                     page = AppPage.ACTIVE_FLIGHT
                                     persistDraft()
+                                }
                                 }
                             }
                         )
@@ -3153,7 +3164,7 @@ fun RampSplashScreen() {
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "VERSION 3.0 BETA 1",
+                text = "VERSION 3.0 BETA 1.1",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.60f)
             )
@@ -3608,7 +3619,8 @@ fun FlightSetupField(
  
                 OutlinedTextField(
                     value = value,
-                    onValueChange = onValueChange,
+                    onValueChange = { input -> if (hint != "HH:mm" || (input.length <= 5 && input.all { it.isDigit() || it == ':' })) onValueChange(input) },
+                    isError = hint == "HH:mm" && value.isNotBlank() && !validClock(value),
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = {
                         Text(hint)
@@ -4623,7 +4635,7 @@ private fun RampSmartTools() {
     var end by remember { mutableStateOf("") }
     val labels = listOf("GSE Breakdown", "Manpower", "Delay Remarks", "Shift Handover", "Time Calculator")
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        labels.forEach { label -> OutlinedButton(onClick = { tool = label; reference = ""; details = ""; start = ""; end = "" }, modifier = Modifier.fillMaxWidth()) { Text(label) } }
+        labels.chunked(2).forEach { pair -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { pair.forEach { label -> ElevatedCard(onClick = { tool = label; reference = ""; details = ""; start = ""; end = "" }, modifier = Modifier.weight(1f)) { Box(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(12.dp), contentAlignment = Alignment.Center) { Text(label, fontWeight = FontWeight.Bold) } } }; if (pair.size == 1) Spacer(Modifier.weight(1f)) } }
     }
     if (tool.isNotBlank()) {
         val calculator = tool == "Time Calculator"
@@ -4743,13 +4755,15 @@ private fun RampAdvancedReports(flights: List<SavedFlight>, stdVariance: (SavedF
         }
     }
     OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) { Text("Advanced Reports & Performance") }
-    if (open) AlertDialog(onDismissRequest = { open = false }, title = { Text("Performance Dashboard") }, text = {
-        LazyColumn(Modifier.heightIn(max = 450.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(listOf("Daily", "Weekly", "Monthly", "Yearly")) { label ->
-                FilterChip(selected = period == label, onClick = { period = label }, label = { Text(label) })
-            }
+    if (open) androidx.compose.ui.window.Dialog(onDismissRequest = { open = false }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) { Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) { Text("Performance Dashboard", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge); TextButton(onClick = { open = false }) { Text("Close") } }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf("Daily", "Weekly", "Monthly", "Yearly").forEach { label -> FilterChip(selected = period == label, onClick = { period = label }, label = { Text(label, style = MaterialTheme.typography.labelSmall) }) } }
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { Text("Saved flights: ${selected.size}", fontWeight = FontWeight.Bold); listOf("ARRIVAL", "DEPARTURE", "TURNAROUND", "FREIGHTER").forEach { kind -> val count = selected.count { if (kind == "FREIGHTER") it.taskType.startsWith(kind) else it.taskType == kind }; Text("$kind: $count"); LinearProgressIndicator(progress = { if (selected.isEmpty()) 0f else count.toFloat() / selected.size }, modifier = Modifier.fillMaxWidth()) } } } }
             items(lines) { line -> Text(line) }
             item { OutlinedButton(onClick = { csv.launch("Ramp360-$period.csv") }) { Text("Export flight CSV") } }
         }
-    }, confirmButton = { TextButton(onClick = { open = false }) { Text("Close") } })
+        } }
+    }
 }
