@@ -4638,10 +4638,10 @@ private object RampAlerts {
     private fun draft(c: Context, id: String): JSONObject? = runCatching {
         JSONObject(c.getSharedPreferences("ramp_active_drafts_v2",0).getString(id,null) ?: return null)
     }.getOrNull()
-    private fun target(c: Context, o: JSONObject): Long? {
+    private fun target(c: Context, o: JSONObject, requireAlerts: Boolean = true): Long? {
         val type = o.optString("type")
         if (!type.endsWith("DEPARTURE") && !type.endsWith("TURNAROUND")) return null
-        if (!o.optBoolean("alerts",true) || o.optString("flight").isBlank() || finalized(c,o.optString("id"))) return null
+        if ((requireAlerts && !o.optBoolean("alerts",true)) || o.optString("flight").isBlank() || finalized(c,o.optString("id"))) return null
         val a = o.optJSONArray("stamps") ?: return null
         if (a.length() == 0) return null
         val times = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.associate { it.optString("name") to it.optString("time") }
@@ -4688,6 +4688,39 @@ private object RampAlerts {
             am.cancel(pending(c,p[0],n,0L))
         }
         ledger.edit().putStringSet("scheduled",next).commit()
+        refreshLive(c)
+    }
+    fun active(c: Context): List<JSONObject> = c.getSharedPreferences("ramp_active_drafts_v2",0).all.keys.mapNotNull { draft(c,it) }.filter { o ->
+        o.optString("flight").isNotBlank() && !finalized(c,o.optString("id")) && (o.optJSONArray("stamps") ?: JSONArray()).let { a -> (0 until a.length()).none { i -> a.optJSONObject(i)?.let { it.optString("name") in listOf("Off Block","Task End") && validClock(it.optString("time")) } == true } }
+    }
+    fun liveTarget(c: Context,o: JSONObject): Long? = target(c,o,false)
+    fun alertChannel(c: Context): String {
+        val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        nm.createNotificationChannel(android.app.NotificationChannel(CHANNEL,"Departure alerts",android.app.NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) })
+        return CHANNEL
+    }
+    fun liveEnabled(c: Context) = settings(c).getBoolean("live_countdown",false)
+    fun setLive(c: Context,value: Boolean) { settings(c).edit().putBoolean("live_countdown",value).commit(); sync(c) }
+    private fun refreshLive(c: Context) {
+        val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val prefs = c.getSharedPreferences("ramp_live_notifications",0)
+        val old = prefs.getStringSet("ids",emptySet())?.toSet() ?: emptySet()
+        val next = mutableSetOf<String>()
+        nm.createNotificationChannel(android.app.NotificationChannel("ramp_live_countdown","Live departure countdown",android.app.NotificationManager.IMPORTANCE_LOW).apply { setSound(null,null); enableVibration(false) })
+        if (liveEnabled(c) && (android.os.Build.VERSION.SDK_INT < 33 || c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == android.content.pm.PackageManager.PERMISSION_GRANTED)) {
+            for (o in active(c)) {
+                val t = liveTarget(c,o) ?: continue
+                val id = o.optString("id")
+                val flight = o.optString("departure").ifBlank { o.optString("flight") }
+                val intent = Intent(c,MainActivity::class.java).apply { data = android.net.Uri.parse("ramp-live://flight/$id"); putExtra("ramp_open_draft",id); flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP }
+                val pi = android.app.PendingIntent.getActivity(c,0,intent,android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+                val n = android.app.Notification.Builder(c,"ramp_live_countdown").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("$flight • Stand ${o.optString("stand")}").setContentText("Departure target ${uaeFormat(t,"HH:mm")} UAE • countdown / overdue").setWhen(t).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true).setOngoing(true).setOnlyAlertOnce(true).setVisibility(android.app.Notification.VISIBILITY_PRIVATE).setContentIntent(pi).build()
+                runCatching { nm.notify("ramp-live-$id",701,n) }.onSuccess { next.add(id) }
+            }
+        }
+        (old-next).forEach { nm.cancel("ramp-live-$it",701) }
+        prefs.edit().putStringSet("ids",next).apply()
+        RampHomeWidget.refresh(c)
     }
     fun rebuild(c: Context) {
         c.getSharedPreferences("ramp_alarm_ledger",0).edit().clear().commit()
@@ -4745,6 +4778,13 @@ private fun DepartureAlertSettings() {
             var checked by remember(n) { mutableStateOf(RampAlerts.enabled(c,n)) }
             Row(verticalAlignment = Alignment.CenterVertically) { Switch(checked,{ checked = it; RampAlerts.set(c,n,it) }); Text("D-$n notification") }
         }
+        var live by remember { mutableStateOf(RampAlerts.liveEnabled(c)) }
+        Row(verticalAlignment = Alignment.CenterVertically) { Switch(live,{ live = it; RampAlerts.setLive(c,it) }); Text("Live departure countdown") }
+        OutlinedButton(onClick = {
+            val channel = RampAlerts.alertChannel(c)
+            runCatching { c.startActivity(Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,c.packageName).putExtra(android.provider.Settings.EXTRA_CHANNEL_ID,channel)) }
+        }) { Text("Notification sound & vibration") }
+        Text("Choose sound, silent mode and vibration in Android notification settings. Options depend on your phone.")
         Text("Allow notifications and precise alarms for timely alerts. Android battery restrictions may delay alerts.")
     }
 }
@@ -5176,13 +5216,29 @@ private fun RampLocalBackup() {
 }
 
 class RampHomeWidget : android.appwidget.AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: android.appwidget.AppWidgetManager, ids: IntArray) {
-        ids.forEach { id ->
-            val views = android.widget.RemoteViews(context.packageName, R.layout.ramp_widget)
-            val intent = Intent(context, MainActivity::class.java)
-            val pending = android.app.PendingIntent.getActivity(context, 0, intent, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
-            views.setOnClickPendingIntent(R.id.ramp_widget_open, pending)
-            manager.updateAppWidget(id, views)
+    override fun onUpdate(context: Context, manager: android.appwidget.AppWidgetManager, ids: IntArray) { render(context,manager,ids) }
+    companion object {
+        fun refresh(c: Context) {
+            val m = android.appwidget.AppWidgetManager.getInstance(c)
+            render(c,m,m.getAppWidgetIds(android.content.ComponentName(c,RampHomeWidget::class.java)))
+        }
+        private fun render(c: Context,m: android.appwidget.AppWidgetManager,ids: IntArray) {
+            val flights = RampAlerts.active(c)
+            val now = System.currentTimeMillis()
+            val chosen = flights.minByOrNull { RampAlerts.liveTarget(c,it)?.let { t -> if(t >= now) t-now else Long.MAX_VALUE/2 + (now-t).coerceAtMost(Long.MAX_VALUE/4) } ?: Long.MAX_VALUE }
+            val target = chosen?.let { RampAlerts.liveTarget(c,it) }
+            ids.forEach { id ->
+                val v = android.widget.RemoteViews(c.packageName,R.layout.ramp_widget)
+                v.setTextViewText(R.id.ramp_widget_summary,"Active flights: ${flights.size}")
+                v.setTextViewText(R.id.ramp_widget_flight,chosen?.let { "${it.optString("departure").ifBlank { it.optString("flight") }} • Stand ${it.optString("stand")} • ${it.optString("type")}" } ?: "No active flights")
+                v.setTextViewText(R.id.ramp_widget_target,target?.let { "Departure target ${uaeFormat(it,"HH:mm")} UAE" } ?: "No departure target")
+                v.setViewVisibility(R.id.ramp_widget_timer,if(target != null) android.view.View.VISIBLE else android.view.View.GONE)
+                if(target != null) { v.setChronometer(R.id.ramp_widget_timer,android.os.SystemClock.elapsedRealtime()+target-now,null,true); v.setChronometerCountDown(R.id.ramp_widget_timer,true) }
+                val intent = Intent(c,MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP }
+                val pi = android.app.PendingIntent.getActivity(c,0,intent,android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+                v.setOnClickPendingIntent(R.id.ramp_widget_open,pi)
+                m.updateAppWidget(id,v)
+            }
         }
     }
 }
@@ -5215,3 +5271,4 @@ class RampBackupWorker(context: Context, params: androidx.work.WorkerParameters)
         } catch (e: Exception) { Result.retry() }
     }
 }
+
