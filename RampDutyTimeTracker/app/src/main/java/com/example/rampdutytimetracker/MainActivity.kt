@@ -102,8 +102,8 @@ private enum class AppPage {
     SHIFT_REPORT
 }
  
-private val Navy = Color(0xFF0B2A78)
-private val RoyalBlue = Color(0xFF123FAF)
+private val Navy = Color(0xFF081C38)
+private val RoyalBlue = Color(0xFF1754BD)
 private val PaleBlue = Color(0xFFEAF2FF)
 private val SoftBlue = Color(0xFFF6F9FF)
  
@@ -1027,7 +1027,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
         )
  
         return buildString {
-            appendLine("Ramp Task Time Tracker")
+            appendLine("Ramp360")
             appendLine()
             appendLine("Task: ${flight.taskType}")
             if (flight.taskType == "TURNAROUND" || flight.taskType == "FREIGHTER_TURNAROUND") {
@@ -1255,7 +1255,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                 })
  
                 canvas.drawText(
-                    "RAMP TASK TIME TRACKER",
+                    "RAMP360",
                     margin,
                     38f,
                     titlePaint
@@ -1302,7 +1302,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                     }
                 )
                 canvas.drawText(
-                    "Ramp Task Time Tracker",
+                    "Ramp360",
                     margin,
                     footerY,
                     smallPaint.apply { color = midGrey }
@@ -1713,7 +1713,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                 page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNo).create())
                 canvas = page.canvas
                 canvas.drawRect(0f, 0f, pageWidth.toFloat(), 78f, Paint().apply { color = navy })
-                canvas.drawText("RAMP TASK TIME TRACKER", margin, 31f, title)
+                canvas.drawText("RAMP360", margin, 31f, title)
                 canvas.drawText(subtitle, margin, 53f, Paint(body).apply { color = AndroidColor.rgb(220,230,255) })
                 y = 98f
             }
@@ -2074,29 +2074,28 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                             verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
                             item {
-                                Text(
-                                    "Ramp Task",
-                                    style = MaterialTheme.typography.headlineLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Navy
-                                )
- 
-                                Text(
-                                    "Time Tracker",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = RoyalBlue
-                                )
- 
-                                Spacer(Modifier.height(6.dp))
- 
-                                Text(
-                                    "Select your operation",
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
- 
-                                Spacer(Modifier.height(12.dp))
+                                var now by remember { mutableStateOf(System.currentTimeMillis()) }
+                                LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
+                                Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Navy, RoyalBlue)), RoundedCornerShape(22.dp)).padding(18.dp)) {
+                                    Text("Ramp360", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Text("Smart Ramp Operations", color = Color.White)
+                                    Text("Abid Peediyakkal", color = Color.White)
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(uaeFormat(now, "HH:mm:ss") + "  UAE", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                                }
                             }
- 
+                            item {
+                                Text("Select your operation", fontWeight = FontWeight.Bold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(Modifier.weight(1f)) { OperationCard("ARRIVAL", "Arrival timings", "↘ ✈") { startNewTask("ARRIVAL") } }
+                                    Box(Modifier.weight(1f)) { OperationCard("DEPARTURE", "Departure timings", "✈ ↗") { startNewTask("DEPARTURE") } }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(Modifier.weight(1f)) { OperationCard("TURNAROUND", "Full turnaround", "✈ ↻") { startNewTask("TURNAROUND") } }
+                                    Box(Modifier.weight(1f)) { OperationCard("FREIGHTER", "Cargo handling", "✈ ▣") { startNewTask("FREIGHTER_ARRIVAL") } }
+                                }
+                            }
                             item {
                                 val drafts = remember(draftRefresh, page) { draftPrefs.all.values.mapNotNull { runCatching { JSONObject(it as String) }.getOrNull() }.filter { it.optString("flight").isNotBlank() && !RampAlerts.finalized(context, it.optString("id")) } }
                                 val saved = remember(historyRefreshKey, page) { loadHistory().filter { it.flightNo.isNotBlank() && !validClock(it.timings["Task End"]) } }
@@ -2130,52 +2129,9 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                                     }
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = { exportBackup.launch("RampTracker-backup.json") }, modifier = Modifier.weight(1f)) { Text("Backup") }
+                                    OutlinedButton(onClick = { exportBackup.launch("Ramp360-backup.json") }, modifier = Modifier.weight(1f)) { Text("Backup") }
                                     OutlinedButton(onClick = { importBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, modifier = Modifier.weight(1f)) { Text("Restore") }
                                 }
-                            }
-                            item {
-                                OperationCard(
-                                    title = "ARRIVAL",
-                                    subtitle = "Arrival handling timings",
-                                    symbol = "↘ ✈",
-                                    onClick = {
-                                        startNewTask("ARRIVAL")
-                                    }
-                                )
-                            }
- 
-                            item {
-                                OperationCard(
-                                    title = "DEPARTURE",
-                                    subtitle = "Departure handling timings",
-                                    symbol = "✈ ↗",
-                                    onClick = {
-                                        startNewTask("DEPARTURE")
-                                    }
-                                )
-                            }
- 
-                            item {
-                                OperationCard(
-                                    title = "TURNAROUND",
-                                    subtitle = "Complete arrival + departure",
-                                    symbol = "✈ ↻",
-                                    onClick = {
-                                        startNewTask("TURNAROUND")
-                                    }
-                                )
-                            }
- 
-                            item {
-                                OperationCard(
-                                    title = "FREIGHTER",
-                                    subtitle = "Freighter handling timings",
-                                    symbol = "✈ ▣",
-                                    onClick = {
-                                        startNewTask("FREIGHTER_ARRIVAL")
-                                    }
-                                )
                             }
                         }
                     }
@@ -2216,8 +2172,8 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                             topBar = {
                                 val activeTheme = when (selectedTaskType) {
                                     "ARRIVAL" -> Color(0xFF087A2F)
-                                    "DEPARTURE" -> Color(0xFF4B1FA3)
-                                    "FREIGHTER_ARRIVAL", "FREIGHTER_DEPARTURE", "FREIGHTER_TURNAROUND" -> Color(0xFFD99A00)
+                                    "DEPARTURE" -> Color(0xFF1754BD)
+                                    "FREIGHTER_ARRIVAL", "FREIGHTER_DEPARTURE", "FREIGHTER_TURNAROUND" -> Color(0xFF7541B5)
                                     else -> Color(0xFFD31313)
                                 }
  
@@ -3064,13 +3020,13 @@ fun RampSplashScreen() {
             )
             Spacer(Modifier.height(18.dp))
             Text(
-                text = "RAMP TASK",
+                text = "RAMP360",
                 style = MaterialTheme.typography.headlineLarge,
                 fontWeight = FontWeight.Bold,
                 color = Color.White
             )
             Text(
-                text = "TIME TRACKER",
+                text = "SMART RAMP",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFF5DB7FF)
@@ -3100,7 +3056,7 @@ fun RampSplashScreen() {
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "VERSION 1.0",
+                text = "VERSION 2.0",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.60f)
             )
@@ -3150,14 +3106,14 @@ fun FlightSetupScreen(
  
     val themeColor = when (taskType) {
         "ARRIVAL" -> Color(0xFF087A2F)
-        "DEPARTURE" -> Color(0xFF4B1FA3)
-        "FREIGHTER_ARRIVAL", "FREIGHTER_DEPARTURE", "FREIGHTER_TURNAROUND" -> Color(0xFFD99A00)
+        "DEPARTURE" -> Color(0xFF1754BD)
+        "FREIGHTER_ARRIVAL", "FREIGHTER_DEPARTURE", "FREIGHTER_TURNAROUND" -> Color(0xFF7541B5)
         else -> Color(0xFFD31313)
     }
     val themeDark = when (taskType) {
         "ARRIVAL" -> Color(0xFF04551F)
-        "DEPARTURE" -> Color(0xFF2C126B)
-        "FREIGHTER_ARRIVAL", "FREIGHTER_DEPARTURE", "FREIGHTER_TURNAROUND" -> Color(0xFF9A6500)
+        "DEPARTURE" -> Color(0xFF103477)
+        "FREIGHTER_ARRIVAL", "FREIGHTER_DEPARTURE", "FREIGHTER_TURNAROUND" -> Color(0xFF452477)
         else -> Color(0xFF9D0808)
     }
  
@@ -3584,11 +3540,11 @@ fun OperationCard(
         )
  
         "DEPARTURE" -> Brush.horizontalGradient(
-            listOf(Color(0xFF2C126B), Color(0xFF4B1FA3))
+            listOf(Color(0xFF103477), Color(0xFF1754BD))
         )
 
         "FREIGHTER" -> Brush.horizontalGradient(
-            listOf(Color(0xFF9A6500), Color(0xFFD99A00))
+            listOf(Color(0xFF452477), Color(0xFF7541B5))
         )
  
         else -> Brush.horizontalGradient(
@@ -3596,55 +3552,12 @@ fun OperationCard(
         )
     }
  
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(124.dp)
-            .clickable { onClick() },
-        shape = RoundedCornerShape(24.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(cardBrush)
-                .padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = Color.White.copy(alpha = 0.20f)
-            ) {
-                Box(
-                    modifier = Modifier.size(62.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        symbol,
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-            }
- 
-            Spacer(Modifier.width(18.dp))
- 
-            Column {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
- 
-                Spacer(Modifier.height(4.dp))
- 
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White
-                )
-            }
+    Card(modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp).clickable { onClick() }, shape = RoundedCornerShape(18.dp)) {
+        Column(Modifier.fillMaxWidth().background(cardBrush).padding(12.dp)) {
+            Text(symbol, style = MaterialTheme.typography.headlineMedium, color = Color.White)
+            Spacer(Modifier.height(5.dp))
+            Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color.White)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color.White)
         }
     }
 }
@@ -3684,8 +3597,8 @@ fun TaskTimingRow(
 ) {
     val themeColor = when (taskType) {
         "ARRIVAL" -> Color(0xFF087A2F)
-        "DEPARTURE" -> Color(0xFF4B1FA3)
-        "FREIGHTER_ARRIVAL", "FREIGHTER_DEPARTURE", "FREIGHTER_TURNAROUND" -> Color(0xFFD99A00)
+        "DEPARTURE" -> Color(0xFF1754BD)
+        "FREIGHTER_ARRIVAL", "FREIGHTER_DEPARTURE", "FREIGHTER_TURNAROUND" -> Color(0xFF7541B5)
         else -> Color(0xFFD31313)
     }
  
