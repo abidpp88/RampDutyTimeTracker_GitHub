@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.rampdutytimetracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "3.0-rc10"
+        versionCode = 8
+        versionName = "3.0"
     }
 compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
@@ -36,4 +36,5 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
+
 
