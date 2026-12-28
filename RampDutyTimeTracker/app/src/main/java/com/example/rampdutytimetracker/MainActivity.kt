@@ -433,7 +433,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
             val ok = runCatching {
                 val history = context.getSharedPreferences("ramp_history", 0).getString("flights", "[]") ?: "[]"
                 val drafts = JSONObject().apply { draftPrefs.all.forEach { (k,v) -> if (v is String) put(k, JSONObject(v)) } }
-                val backup = JSONObject().put("format", "ramp-backup-v1").put("history", JSONArray(history)).put("drafts", drafts)
+                val backup = JSONObject().put("format", "ramp-backup-v1").put("history", JSONArray(history)).put("drafts", drafts).put("tools", JSONArray(context.getSharedPreferences("ramp_tools_v22", 0).getString("records", "[]") ?: "[]"))
                 context.contentResolver.openOutputStream(uri)?.use { it.write(backup.toString().toByteArray(Charsets.UTF_8)) } ?: error("Cannot open file")
             }.isSuccess
             Toast.makeText(context, if (ok) "Backup saved" else "Backup failed", Toast.LENGTH_LONG).show()
@@ -987,6 +987,13 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
         val array = JSONArray(data)
  
         if (flight.storageIndex in 0 until array.length()) {
+            val deleted = array.getJSONObject(flight.storageIndex)
+            val trash = context.getSharedPreferences("ramp_recovery", 0)
+            val bin = JSONArray(trash.getString("records", "[]") ?: "[]")
+            bin.put(deleted)
+            if (!trash.edit().putString("records", bin.toString()).commit()) {
+                Toast.makeText(context, "Recovery save failed; flight retained", Toast.LENGTH_LONG).show(); return
+            }
             array.remove(flight.storageIndex)
             prefs.edit().putString("flights", array.toString()).apply()
  
@@ -2054,9 +2061,10 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                 d.keys().forEach { k -> editor.putString(k, d.getJSONObject(k).toString()) }
                 val ok = context.getSharedPreferences("ramp_history", 0).edit().putString("flights", backup.getJSONArray("history").toString()).commit()
                 val draftsOk = editor.commit()
+                val toolsOk = backup.optJSONArray("tools")?.let { context.getSharedPreferences("ramp_tools_v22", 0).edit().putString("records", it.toString()).commit() } ?: true
                 RampAlerts.sync(context)
                 resetForm(); selectedTaskType = ""; selectedFlight = null; draftRefresh++; historyRefreshKey++; pendingBackup = null
-                Toast.makeText(context, if (ok && draftsOk) "Backup restored" else "Restore incomplete; retry backup", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, if (ok && draftsOk && toolsOk) "Backup restored" else "Restore incomplete; retry backup", Toast.LENGTH_LONG).show()
             }) { Text("REPLACE & RESTORE") } }, dismissButton = { TextButton(onClick = { pendingBackup = null }) { Text("CANCEL") } })
     }
     val accentColor = when (accent) { "Teal" -> Color(0xFF00695C); "Purple" -> Color(0xFF6941A5); else -> RoyalBlue }
@@ -2116,6 +2124,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                         LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             item { Text("Tools", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
                             item { RampSmartTools() }
+                            item { RampRecovery { historyRefreshKey++ } }
                             item { OutlinedButton(onClick = { exportBackup.launch("Ramp360-backup.json") }, modifier = Modifier.fillMaxWidth()) { Text("Backup") } }
                             item { OutlinedButton(onClick = { importBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, modifier = Modifier.fillMaxWidth()) { Text("Restore") } }
                         }
@@ -2747,6 +2756,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 item {
+                                    RampAdvancedReports(loadHistory(), { f -> departureVariance(f) }, { f -> departureVariance(f, true) })
                                     Text("Select shift window", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Navy)
                                     Text("Flights saved between the selected start and end date/time are included automatically.")
                                 }
@@ -3143,7 +3153,7 @@ fun RampSplashScreen() {
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "VERSION 2.2",
+                text = "VERSION 3.0 BETA 1",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.60f)
             )
@@ -4648,3 +4658,98 @@ private fun RampSmartTools() {
     }
 }
 
+
+
+@Composable
+private fun RampRecovery(onRestored: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = context.getSharedPreferences("ramp_recovery", 0)
+    var open by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
+    OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) { Text("Recently Deleted") }
+    if (open) {
+        val bin = remember(refresh) { JSONArray(prefs.getString("records", "[]") ?: "[]") }
+        AlertDialog(onDismissRequest = { open = false }, title = { Text("Recently Deleted") }, text = {
+            LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                if (bin.length() == 0) item { Text("No deleted flights") }
+                items((0 until bin.length()).reversed().toList()) { i ->
+                    val f = bin.getJSONObject(i)
+                    Text(f.optString("flightNo") + " • " + f.optString("flightDate"))
+                    TextButton(onClick = {
+                        val hp = context.getSharedPreferences("ramp_history", 0)
+                        val h = JSONArray(hp.getString("flights", "[]") ?: "[]")
+                        if ((0 until h.length()).none { h.getJSONObject(it).toString() == f.toString() }) h.put(f)
+                        if (hp.edit().putString("flights", h.toString()).commit()) {
+                            bin.remove(i); prefs.edit().putString("records", bin.toString()).commit(); refresh++; onRestored()
+                        }
+                    }) { Text("Restore flight") }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { open = false }) { Text("Close") } })
+    }
+}
+
+@Composable
+private fun RampAdvancedReports(flights: List<SavedFlight>, stdVariance: (SavedFlight) -> Long?, etdVariance: (SavedFlight) -> Long?) {
+    val context = LocalContext.current
+    var period by remember { mutableStateOf("Monthly") }
+    var open by remember { mutableStateOf(false) }
+    val zone = TimeZone.getTimeZone("Asia/Dubai")
+    val now = Calendar.getInstance(zone)
+    val start = (now.clone() as Calendar).apply {
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        when (period) {
+            "Weekly" -> add(Calendar.DAY_OF_MONTH, -((get(Calendar.DAY_OF_WEEK) + 5) % 7))
+            "Monthly" -> set(Calendar.DAY_OF_MONTH, 1)
+            "Yearly" -> set(Calendar.DAY_OF_YEAR, 1)
+        }
+    }
+    val fmt = SimpleDateFormat("dd/MM/yyyy", Locale.US).apply { timeZone = zone; isLenient = false }
+    val end = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
+    fun included(date: String): Boolean = runCatching { val t = fmt.parse(date.take(10))!!.time; t >= start.timeInMillis && t < end.timeInMillis }.getOrDefault(false)
+    val selected = flights.filter { included(it.flightDate.ifBlank { it.date }) }
+    val tools = JSONArray(context.getSharedPreferences("ramp_tools_v22", 0).getString("records", "[]") ?: "[]")
+    val toolRows = (0 until tools.length()).mapNotNull { tools.optJSONObject(it) }.filter { included(it.optString("date")) }
+    val std = selected.mapNotNull(stdVariance); val etd = selected.mapNotNull(etdVariance)
+    val lines = buildList<String> {
+        add("$period report • ${fmt.format(start.time)} to ${fmt.format(now.time)} (UAE)")
+        add("Saved task records: ${selected.size}")
+        selected.groupingBy { it.taskType }.eachCount().toSortedMap().forEach { (k,v) -> add("$k: $v") }
+        add("STD at or before schedule: ${std.count { it <= 0 }} / ${std.size} measured")
+        add("ETD at or before target: ${etd.count { it <= 0 }} / ${etd.size} measured")
+        add("Clock-only variance; not official OTP KPI")
+        for (kind in listOf("BY", "BT")) {
+            val trips = selected.flatMap { readTrips(it.bagCounts, kind) }
+            add("$kind trips: ${trips.size}; trolleys: ${trips.sumOf { it.trolley }}; containers: ${trips.sumOf { it.container }}")
+            val elapsed = selected.flatMap { f -> readTrips(f.bagCounts, kind).mapNotNull { tripElapsed(f.timings["Chocks On"], it.time) } }
+            add("$kind average trip elapsed: ${if (elapsed.isEmpty()) "N/A" else String.format(Locale.US, "%.1f min", elapsed.average())}")
+        }
+        for (label in listOf("GSE Breakdown", "Manpower", "Delay Remarks", "Shift Handover")) {
+            val rows = toolRows.filter { it.optString("tool") == label }; add("$label: ${rows.size}")
+            rows.forEach { add(it.optString("date") + " | " + it.optString("reference") + " | " + it.optString("details") + " | " + it.optString("times")) }
+        }
+    }
+    fun csvCell(v: String): String {
+        val safe = if (v.trimStart().firstOrNull() in listOf('=', '+', '-', '@')) "'" + v else v
+        return "\"" + safe.replace("\"", "\"\"") + "\""
+    }
+    val csv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null) {
+            val ok = runCatching { context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { w ->
+                w.appendLine("Type,Flight,Departure flight,Date,Stand,STD variance minutes,ETD variance minutes,BY trips,BT trips")
+                selected.forEach { f -> w.appendLine(listOf(f.taskType,f.flightNo,f.departureFlightNo,f.flightDate,f.stand,stdVariance(f)?.toString() ?: "",etdVariance(f)?.toString() ?: "",readTrips(f.bagCounts,"BY").size.toString(),readTrips(f.bagCounts,"BT").size.toString()).joinToString(",") { csvCell(it) }) }
+            } ?: error("Cannot write") }.isSuccess
+            Toast.makeText(context, if (ok) "CSV saved" else "Export failed", Toast.LENGTH_LONG).show()
+        }
+    }
+    OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) { Text("Advanced Reports & Performance") }
+    if (open) AlertDialog(onDismissRequest = { open = false }, title = { Text("Performance Dashboard") }, text = {
+        LazyColumn(Modifier.heightIn(max = 450.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(listOf("Daily", "Weekly", "Monthly", "Yearly")) { label ->
+                FilterChip(selected = period == label, onClick = { period = label }, label = { Text(label) })
+            }
+            items(lines) { line -> Text(line) }
+            item { OutlinedButton(onClick = { csv.launch("Ramp360-$period.csv") }) { Text("Export flight CSV") } }
+        }
+    }, confirmButton = { TextButton(onClick = { open = false }) { Text("Close") } })
+}
