@@ -958,7 +958,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
             offloadList = offloadEntries
         )
  
-        obj.put("draftId", draftId)
+        obj.put("draftId", draftId).put("alerts", alerts)
         val existing = (0 until array.length()).firstOrNull { draftId.isNotBlank() && array.optJSONObject(it)?.optString("draftId") == draftId }
         if (existing == null) array.put(obj) else array.put(existing, obj)
         if (!prefs.edit().putString("flights", array.toString()).commit()) {
@@ -1019,7 +1019,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
             offloadList = offloadEntries
         )
  
-        updated.put("draftId", array.optJSONObject(original.storageIndex)?.optString("draftId") ?: "")
+        updated.put("draftId", array.optJSONObject(original.storageIndex)?.optString("draftId") ?: "").put("alerts", array.optJSONObject(original.storageIndex)?.optBoolean("alerts", true) ?: true)
         val previous = array.getJSONObject(original.storageIndex)
         array.put(original.storageIndex, updated)
         if (!prefs.edit().putString("flights", array.toString()).commit()) {
@@ -1027,6 +1027,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
             return
         }
         rampRecordEdit(context, previous, updated)
+        RampAlerts.sync(context)
  
         Toast.makeText(
             context,
@@ -1054,6 +1055,7 @@ fun RampDutyApp(openDraft: String? = null, onOpened: () -> Unit = {}) {
             }
             array.remove(flight.storageIndex)
             prefs.edit().putString("flights", array.toString()).apply()
+            RampAlerts.sync(context)
  
             Toast.makeText(
                 context,
@@ -4636,8 +4638,27 @@ private object RampAlerts {
         return (0 until a.length()).any { a.optJSONObject(it)?.optString("draftId") == id }
     }
     private fun draft(c: Context, id: String): JSONObject? = runCatching {
+        if (id.startsWith("saved-")) return savedActive(c).firstOrNull { it.optString("id") == id }
         JSONObject(c.getSharedPreferences("ramp_active_drafts_v2",0).getString(id,null) ?: return null)
     }.getOrNull()
+    private fun savedActive(c: Context): List<JSONObject> {
+        val a = runCatching { JSONArray(c.getSharedPreferences("ramp_history",0).getString("flights","[]") ?: "[]") }.getOrDefault(JSONArray())
+        return (0 until a.length()).mapNotNull { index ->
+            val f = a.optJSONObject(index) ?: return@mapNotNull null
+            val times = f.optJSONObject("timings") ?: JSONObject()
+            if (f.optString("flightNo").isBlank() || validClock(times.optString("Task End"))) return@mapNotNull null
+            val identity = f.optString("draftId").ifBlank { UUID.nameUUIDFromBytes((f.optString("date") + "|" + f.optString("flightNo") + "|" + f.optString("taskType")).toByteArray(Charsets.UTF_8)).toString() }
+            JSONObject().put("id", "saved-$identity").put("type", f.optString("taskType", "TURNAROUND"))
+                .put("flight", f.optString("flightNo")).put("departure", f.optString("departureFlightNo"))
+                .put("stand", f.optString("stand")).put("date", f.optString("flightDate").ifBlank { f.optString("date").take(10) })
+                .put("departureDate", f.optString("departureDate").ifBlank { f.optString("flightDate").ifBlank { f.optString("date").take(10) } })
+                .put("alerts", f.optBoolean("alerts", true)).put("manualEtd", f.optBoolean("manualEtd", f.optString("etd").isNotBlank()))
+                .apply {
+                    listOf("std","sta","etd","etdDate","eta","etaDate","mgt").forEach { put(it,f.optString(it)) }
+                    put("stamps", JSONArray().apply { times.keys().forEach { k -> put(JSONObject().put("name",k).put("time",times.optString(k))) } })
+                }
+        }
+    }
     private fun target(c: Context, o: JSONObject, requireAlerts: Boolean = true): Long? {
         val type = o.optString("type")
         if (!type.endsWith("DEPARTURE") && !type.endsWith("TURNAROUND")) return null
@@ -4662,9 +4683,8 @@ private object RampAlerts {
         val old = ledger.getStringSet("scheduled",emptySet())?.toSet() ?: emptySet()
         val next = mutableSetOf<String>()
         val now = System.currentTimeMillis()
-        val drafts = c.getSharedPreferences("ramp_active_drafts_v2",0)
-        for (id in drafts.all.keys) {
-            val o = draft(c,id) ?: continue
+        for (o in active(c)) {
+            val id = o.optString("id")
             val t = target(c,o) ?: continue
             for (n in offsets) {
                 if (!enabled(c,n)) continue
@@ -4693,7 +4713,7 @@ private object RampAlerts {
     }
     fun active(c: Context): List<JSONObject> = c.getSharedPreferences("ramp_active_drafts_v2",0).all.keys.mapNotNull { draft(c,it) }.filter { o ->
         o.optString("flight").isNotBlank() && !finalized(c,o.optString("id"))
-    }
+    } + savedActive(c)
     fun liveTarget(c: Context,o: JSONObject): Long? = target(c,o,false)
     fun alertChannel(c: Context): String {
         val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
@@ -4713,7 +4733,7 @@ private object RampAlerts {
                 val t = liveTarget(c,o) ?: continue
                 val id = o.optString("id")
                 val flight = o.optString("departure").ifBlank { o.optString("flight") }
-                val intent = Intent(c,MainActivity::class.java).apply { data = android.net.Uri.parse("ramp-live://flight/$id"); putExtra("ramp_open_draft",id); flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP }
+                val intent = Intent(c,MainActivity::class.java).apply { data = android.net.Uri.parse("ramp-live://flight/$id"); if (!id.startsWith("saved-")) putExtra("ramp_open_draft",id); flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP }
                 val pi = android.app.PendingIntent.getActivity(c,0,intent,android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
                 val n = android.app.Notification.Builder(c,"ramp_live_countdown").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("$flight • Stand ${o.optString("stand")}").setContentText("Departure target ${uaeFormat(t,"HH:mm")} UAE • countdown / overdue").setWhen(t).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true).setOngoing(true).setOnlyAlertOnce(true).setVisibility(android.app.Notification.VISIBILITY_PRIVATE).setContentIntent(pi).build()
                 runCatching { nm.notify("ramp-live-$id",701,n) }.onSuccess { next.add(id) }
@@ -4743,7 +4763,7 @@ private object RampAlerts {
         }
         val open = Intent(c,MainActivity::class.java).apply {
             data = android.net.Uri.parse("ramp-open://flight/$id")
-            putExtra("ramp_open_draft",id)
+            if (!id.startsWith("saved-")) putExtra("ramp_open_draft",id)
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val p = android.app.PendingIntent.getActivity(c,0,open,android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
@@ -4954,7 +4974,7 @@ private fun RampRecovery(onRestored: () -> Unit) {
                         val h = JSONArray(hp.getString("flights", "[]") ?: "[]")
                         if ((0 until h.length()).none { h.getJSONObject(it).toString() == f.toString() }) h.put(f)
                         if (hp.edit().putString("flights", h.toString()).commit()) {
-                            bin.remove(i); prefs.edit().putString("records", bin.toString()).commit(); refresh++; onRestored()
+                            bin.remove(i); prefs.edit().putString("records", bin.toString()).commit(); refresh++; RampAlerts.sync(context); onRestored()
                         }
                     }) { Text("Restore flight") }
                 }
