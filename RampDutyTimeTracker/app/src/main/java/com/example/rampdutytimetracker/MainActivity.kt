@@ -4625,7 +4625,7 @@ private fun BaggageKpiSettings() {
 
 // Persistent, per-draft departure reminders. All timestamps use UAE local time.
 private object RampAlerts {
-    private const val CHANNEL = "ramp_departure_alerts"
+    private const val CHANNEL = "ramp_departure_alerts_v2"
     private val offsets = listOf(15, 10, 5, 0)
     private fun settings(c: Context) = c.getSharedPreferences("ramp_alert_settings", 0)
     fun enabled(c: Context, n: Int) = settings(c).getBoolean("D$n", true)
@@ -4645,7 +4645,7 @@ private object RampAlerts {
         val a = o.optJSONArray("stamps") ?: return null
         if (a.length() == 0) return null
         val times = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.associate { it.optString("name") to it.optString("time") }
-        if (validClock(times["Off Block"]) || validClock(times["Task End"])) return null
+        if (validClock(times["Off Block"])) return null
         val date = o.optString("date")
         return effectiveDeparture(type,o.optString("std"),if(type.endsWith("TURNAROUND")) o.optString("departureDate") else date,o.optString("sta"),date,o.optString("eta"),o.optString("etaDate"),o.optString("mgt"),o.optBoolean("manualEtd"),o.optString("etd"),o.optString("etdDate"),times)
     }
@@ -4672,7 +4672,7 @@ private object RampAlerts {
                 if (at <= now) continue
                 val key = "$id|$n|$t"
                 next.add(key)
-                if (key in old) continue
+                // Re-register future alarms: persisted ledger does not prove Android still holds them.
                 val p = pending(c,id,n,t)
                 try {
                     if (android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP,at,p)
@@ -4688,15 +4688,16 @@ private object RampAlerts {
             am.cancel(pending(c,p[0],n,0L))
         }
         ledger.edit().putStringSet("scheduled",next).commit()
-        refreshLive(c)
+        runCatching { refreshLive(c) }.onFailure { android.util.Log.e("Ramp360", "Live notification refresh failed", it) }
+        runCatching { RampHomeWidget.refresh(c) }.onFailure { android.util.Log.e("Ramp360", "Widget refresh failed", it) }
     }
     fun active(c: Context): List<JSONObject> = c.getSharedPreferences("ramp_active_drafts_v2",0).all.keys.mapNotNull { draft(c,it) }.filter { o ->
-        o.optString("flight").isNotBlank() && !finalized(c,o.optString("id")) && (o.optJSONArray("stamps") ?: JSONArray()).let { a -> (0 until a.length()).none { i -> a.optJSONObject(i)?.let { it.optString("name") in listOf("Off Block","Task End") && validClock(it.optString("time")) } == true } }
+        o.optString("flight").isNotBlank() && !finalized(c,o.optString("id"))
     }
     fun liveTarget(c: Context,o: JSONObject): Long? = target(c,o,false)
     fun alertChannel(c: Context): String {
         val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-        nm.createNotificationChannel(android.app.NotificationChannel(CHANNEL,"Departure alerts",android.app.NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) })
+        nm.createNotificationChannel(android.app.NotificationChannel(CHANNEL,"Departure alerts",android.app.NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true); setSound(android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION), android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION).build()) })
         return CHANNEL
     }
     fun liveEnabled(c: Context) = settings(c).getBoolean("live_countdown",false)
@@ -4720,7 +4721,6 @@ private object RampAlerts {
         }
         (old-next).forEach { nm.cancel("ramp-live-$it",701) }
         prefs.edit().putStringSet("ids",next).apply()
-        RampHomeWidget.refresh(c)
     }
     fun rebuild(c: Context) {
         c.getSharedPreferences("ramp_alarm_ledger",0).edit().clear().commit()
@@ -4739,7 +4739,7 @@ private object RampAlerts {
         if (android.os.Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) return
         val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         if (android.os.Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(android.app.NotificationChannel(CHANNEL,"Departure alerts",android.app.NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) })
+            nm.createNotificationChannel(android.app.NotificationChannel(CHANNEL,"Departure alerts",android.app.NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true); setSound(android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION), android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION).build()) })
         }
         val open = Intent(c,MainActivity::class.java).apply {
             data = android.net.Uri.parse("ramp-open://flight/$id")
@@ -4753,6 +4753,7 @@ private object RampAlerts {
         val builder = if(android.os.Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(c,CHANNEL) else android.app.Notification.Builder(c)
         val notification = builder.setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(body).setStyle(android.app.Notification.BigTextStyle().bigText(body)).setContentIntent(p).setAutoCancel(true).setDefaults(android.app.Notification.DEFAULT_ALL).setPriority(android.app.Notification.PRIORITY_HIGH).build()
         nm.notify("$id-$n",n,notification)
+        sync(c)
     }
 }
 
@@ -4784,6 +4785,16 @@ private fun DepartureAlertSettings() {
             val channel = RampAlerts.alertChannel(c)
             runCatching { c.startActivity(Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,c.packageName).putExtra(android.provider.Settings.EXTRA_CHANNEL_ID,channel)) }
         }) { Text("Notification sound & vibration") }
+        OutlinedButton(onClick = {
+            val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            val channel = RampAlerts.alertChannel(c)
+            if (android.os.Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                permission.launch("android.permission.POST_NOTIFICATIONS")
+            } else {
+                val test = android.app.Notification.Builder(c, channel).setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Ramp360 test alert").setContentText("Notification sound test").setAutoCancel(true).build()
+                nm.notify("ramp-test", 702, test)
+            }
+        }) { Text("Test notification sound") }
         Text("Choose sound, silent mode and vibration in Android notification settings. Options depend on your phone.")
         Text("Allow notifications and precise alarms for timely alerts. Android battery restrictions may delay alerts.")
     }
