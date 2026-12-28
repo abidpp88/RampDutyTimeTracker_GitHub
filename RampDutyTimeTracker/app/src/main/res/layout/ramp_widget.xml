@@ -1,1 +1,8 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center" android:background="#10264A" android:padding="12dp"><TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Ramp360" android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold"/><Button android:id="@+id/ramp_widget_open" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Open Ramp360"/></LinearLayout>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:background="#10264A" android:padding="12dp">
+<TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Ramp360" android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold"/>
+<TextView android:id="@+id/ramp_widget_summary" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#FFFFFF"/>
+<TextView android:id="@+id/ramp_widget_flight" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#FFFFFF"/>
+<TextView android:id="@+id/ramp_widget_target" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#FFFFFF"/>
+<Chronometer android:id="@+id/ramp_widget_timer" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="22sp"/>
+<Button android:id="@+id/ramp_widget_open" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Open Ramp360"/>
+</LinearLayout>
